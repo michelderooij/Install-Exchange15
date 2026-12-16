@@ -9,8 +9,9 @@ Security fixes are applied to the **latest version** of `Install-Exchange15.ps1`
 | Exchange Server SE (RTM+) | ✅                 |
 | Exchange 2019 CU15        | ⚠️ Best-effort     |
 | Exchange 2019 CU10–CU14   | ⚠️ Best-effort    |
-| Exchange 2016 CU23        | ⚠️ Best-effort    |
 | Earlier versions          | ❌                 |
+
+Exchange 2019 is out of Microsoft support and no longer receives security updates. Upgrade to Exchange Server SE.
 
 ## Reporting a Vulnerability
 

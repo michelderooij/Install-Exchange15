@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
     .SYNOPSIS
-    Install-Exchange15
+    Installs or upgrades Exchange Server 2019 or Exchange Server SE.
 
     Michel de Rooij
     michel@eightwone.com
@@ -9,19 +9,16 @@
     THIS CODE IS MADE AVAILABLE AS IS, WITHOUT WARRANTY OF ANY KIND. THE ENTIRE
     RISK OF THE USE OR THE RESULTS FROM THE USE OF THIS CODE REMAINS WITH THE USER.
 
-    Version 4.30.3, May 12, 2026
+    Version 4.31.0, December 13, 2026
 
     Thanks to Maarten Piederiet, Thomas Stensitzki, Brian Reid, Martin Sieber, Sebastiaan Brozius, Bobby West,`
     Pavel Andreev, Rob Whaley, Simon Poirier, Brenle, Eric Vegter and everyone else who provided feedback
     or contributed in other ways.
 
     .DESCRIPTION
-    This script can install Exchange 2016/2019/SE prerequisites, optionally create the Exchange
-    organization (prepares Active Directory) and installs Exchange Server. When the AutoPilot switch is
-    specified, it will do all the required rebooting and automatic logging on using provided credentials.
-    To keep track of provided parameters and state, it uses an XML file; if this file is
-    present, this information will be used to resume the process. Note that you can use a central
-    location for Install (UNC path with proper permissions) to re-use additional downloads.
+    Installs prerequisites and Exchange Server, with optional Active Directory preparation and
+    post-installation configuration. AutoPilot resumes installation after reboots using the supplied
+    credentials. Installation progress is saved in InstallPath, which can be a shared UNC location.
 
     .LINK
     http://eightwone.com
@@ -30,10 +27,9 @@
 
     Requirements:
     - Supported Operating Systems
-      - Windows Server 2016 (Exchange 2016 CU23)
-      - Windows Server 2019 (Desktop or Core, Exchange 2019 only)
-      - Windows Server 2022 (Desktop or Core, Exchange 2019 only)
-      - Windows Server 2025 (Desktop or Core, Exchange 2019 CU15+ only)
+      - Windows Server 2019 (Desktop or Core)
+      - Windows Server 2022 (Desktop or Core)
+      - Windows Server 2025 (Desktop or Core)
     - Domain-joined system, except for Edge Server Role
     - "AutoPilot" mode requires account with elevated administrator privileges
     - When you let the script prepare AD, the account needs proper permissions
@@ -46,7 +42,7 @@
     to prepare Active Directory (PrepareAD) will be skipped.
 
     .PARAMETER InstallEdge
-    Specifies you want to install the Edge server role  (Exchange 2016/2019/SE).
+    Specifies you want to install the Edge server role (Exchange 2019/SE).
 
     .PARAMETER EdgeDNSSuffix
     Specifies the DNS suffix you want to use on your EDGE
@@ -88,14 +84,23 @@
 
     .PARAMETER IncludeFixes (optional)
     Depending on operating system and detected Exchange version to install, will download
-    and install additional recommended Exchange hotfixes.
+    and install additional recommended Exchange hotfixes. Security update installers are
+    extracted and installed without an automatic restart.
+
+    .PARAMETER ProductKey (optional)
+    Product key for an upgrade to Exchange SE CU1 or later, in the form XXXX-XXXX-XXXX-XXXX-XXXX.
+    If omitted for the first upgrade to SE CU1 or later, setup uses the evaluation key.
+
+    .PARAMETER Cleanup (optional)
+    After Exchange SE CU1 or later setup, removes UCMA 4.0, its default speech and bootstrapper
+    components, and Visual C++ 2012/2013 x64 redistributables. Check other application dependencies first.
 
     .PARAMETER SkipRolesCheck (optional)
     Instructs script not to check for Schema Admin and Enterprise Admin roles.
 
     .PARAMETER NONET481 (optional)
     Prevents installing .NET Framework 4.8.1 and uses 4.8 when deploying Exchange 2019 CU14+
-    on supported Operating Systems (WS2016, WS2019). WS2022 only supports .NET Framework 4.8.1
+    on supported Operating Systems.
 
     .PARAMETER DoNotEnableEP (optional)
     Do not enable Extended Protection on Exchange 2019 CU14+
@@ -115,14 +120,17 @@
     .PARAMETER NoCBC (optional)
     Prevents configuring AES256-CBC-encrypted content support after setup.
 
+    .PARAMETER NoEASBlock (optional)
+    Prevents configuring the organization-wide block of EAS versions older than 16.1 on Exchange SE CU1.
+
     .PARAMETER EnableAMSI (optional)
     Configure AMSI body scanning for ECP, EWS, OWA and PowerShell (adjust as necessary in-code)
 
     .PARAMETER DisableTLS10 (optional)
-    Disables TLS 1.0 after setup.
+    Disables TLS 1.0 after setup. Explicitly specify $false to enable it; omit to leave it unchanged.
 
     .PARAMETER DisableTLS11 (optional)
-    Disables TLS 1.1 after setup.
+    Disables TLS 1.1 after setup. Explicitly specify $false to enable it; omit to leave it unchanged.
 
     .PARAMETER DisableInsecureRenegotiation (optional)
     Disables insecure TLS renegotiation (sets AllowInsecureRenegoClients and AllowInsecureRenegoServers to 0) after setup.
@@ -140,10 +148,11 @@
     Disables Credential Guard by setting LsaCfgFlags and EnableVirtualizationBasedSecurity to 0 after setup.
 
     .PARAMETER EnableTLS12 (optional)
-    Enable or disable TLS12
+    Enables TLS 1.2 after setup. Explicitly specify $false to disable it; omit to leave it unchanged.
 
     .PARAMETER EnableTLS13 (optional)
-    Enable or disable TLS13 on WS2022/WS2025 for Exchange 2019 CU15+ (default: enable)
+    Enables TLS 1.3 on Windows Server 2022/2025 with Exchange 2019 CU15 or later.
+    Explicitly specify $false to disable it; omit to leave it unchanged.
 
     .PARAMETER Recover
     Runs Exchange setup in RecoverServer mode.
@@ -157,7 +166,7 @@
     Locks system when running script.
 
     .PARAMETER DiagnosticData (optional)
-    Switch determines initial Data Collection mode for deploying Exchange 2019 CU11+ or Exchange 2016.
+    Switch determines initial Data Collection mode for deploying Exchange 2019 CU11 or later.
 
     .PARAMETER Phase
     Internal Use Only :)
@@ -174,10 +183,10 @@
     .\Install-Exchange15.ps1 -AutoPilot -Credentials $Cred
 
     .EXAMPLE
-    .\Install-Exchange15.ps1 -Recover -Autopilot -Install -AutoPilot -SourcePath \\server1\sources\ex2016cu23
+    .\Install-Exchange15.ps1 -Recover -AutoPilot -SourcePath \\server1\sources\ExchangeServerSE
 
     .EXAMPLE
-    .\Install-Exchange15.ps1 -NoSetup -Autopilot -InstallPath \\server1\exfiles\\server1\sources\ex2019cu14
+    .\Install-Exchange15.ps1 -NoSetup -AutoPilot -InstallPath \\server1\exfiles -SourcePath \\server1\sources\ex2019cu14
 
 #>
 [cmdletbinding(DefaultParameterSetName = 'AutoPilot')]
@@ -233,6 +242,13 @@ param(
     [Switch]$IncludeFixes,
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'M')]
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'E')]
+    [string]$ProductKey,
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'M')]
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'E')]
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'Recover')]
+    [Switch]$Cleanup,
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'M')]
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'E')]
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'NoSetup')]
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'Recover')]
     [Switch]$NoNet481,
@@ -266,6 +282,11 @@ param(
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'NoSetup')]
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'Recover')]
     [Switch]$NoCBC,
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'M')]
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'E')]
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'NoSetup')]
+    [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'Recover')]
+    [Switch]$NoEASBlock,
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'M')]
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'E')]
     [parameter( Mandatory = $false, ValueFromPipelineByPropertyName = $false, ParameterSetName = 'NoSetup')]
@@ -345,7 +366,7 @@ param(
 
 process {
 
-    $ScriptVersion = '4.30.3'
+    $ScriptVersion = '4.31.0'
 
     $ERR_OK = 0
     $ERR_PROBLEMADPREPARE = 1001
@@ -381,22 +402,21 @@ process {
     $ERR_UNSUPPORTEDEX = 1205
 
     $COUNTDOWN_TIMER = 10
+    $STATE_VERSION = 1
     $DOMAIN_MIXEDMODE = 0
     # Minimum FFL/DFL levels
-    $EX2016_MINFORESTLEVEL = 15317
-    $EX2016_MINDOMAINLEVEL = 13236
-    $EX2019_MINFORESTLEVEL = 17000
-    $EX2019_MINDOMAINLEVEL = 13236
+    $EX2019_MINFORESTLEVEL = 17003
+    $EX2019_CU10MINDOMAINLEVEL = 13241
+    $EX2019_CU11MINDOMAINLEVEL = 13242
+    $EX2019_CU12MINDOMAINLEVEL = 13243
 
     # Exchange Versions
-    $EX2016_MAJOR = '15.1'
     $EX2019_MAJOR = '15.2'
 
     # Exchange Install registry key
     $EXCHANGEINSTALLKEY = "HKLM:\SOFTWARE\Microsoft\ExchangeServer\v15\Setup"
 
     # Supported Exchange versions (setup.exe)
-    $EX2016SETUPEXE_CU23 = '15.01.2507.006'
     $EX2019SETUPEXE_CU10 = '15.02.0922.007'
     $EX2019SETUPEXE_CU11 = '15.02.0986.005'
     $EX2019SETUPEXE_CU12 = '15.02.1118.007'
@@ -404,9 +424,9 @@ process {
     $EX2019SETUPEXE_CU14 = '15.02.1544.004'
     $EX2019SETUPEXE_CU15 = '15.02.1748.008'
     $EXSESETUPEXE_RTM = '15.02.2562.017'
+    $EXSESETUPEXE_CU1 = '15.02.2956.004'
 
     # Supported Operating Systems
-    $WS2016_MAJOR = '10.0'
     $WS2019_PREFULL = '10.0.17709'
     $WS2022_PREFULL = '10.0.20348'
     $WS2025_PREFULL = '10.0.26100'
@@ -426,6 +446,7 @@ process {
 
     function Save-State( $State) {
         Write-MyVerbose "Saving state information to $StateFile"
+        $ResolvedStateFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StateFile)
         $Serializable = @{}
         $State.GetEnumerator() | ForEach-Object {
             if ($_.Value -is [System.Management.Automation.SwitchParameter]) {
@@ -438,26 +459,60 @@ process {
                 $Serializable[$_.Name] = $_.Value
             }
         }
-        $Serializable | ConvertTo-Json -Depth 5 | Set-Content -Path $StateFile -Encoding UTF8
+        $TemporaryFile = Join-Path (Split-Path $ResolvedStateFile -Parent) ('.{0}.{1}.tmp' -f (Split-Path $ResolvedStateFile -Leaf), [guid]::NewGuid())
+        try {
+            $Serializable | ConvertTo-Json -Depth 10 -ErrorAction Stop | Set-Content -LiteralPath $TemporaryFile -Encoding UTF8 -ErrorAction Stop
+            if (Test-Path -LiteralPath $ResolvedStateFile -ErrorAction Stop) {
+                [System.IO.File]::Replace($TemporaryFile, $ResolvedStateFile, [System.Management.Automation.Language.NullString]::Value)
+            }
+            else {
+                [System.IO.File]::Move($TemporaryFile, $ResolvedStateFile)
+            }
+        }
+        finally {
+            if (Test-Path -LiteralPath $TemporaryFile) {
+                Remove-Item -LiteralPath $TemporaryFile -Force -ErrorAction Stop
+            }
+        }
     }
 
     function Restore-State() {
         $State = @{}
-        if (Test-Path $StateFile) {
-            $json = Get-Content -Path $StateFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json -ErrorAction SilentlyContinue
-            if ($json) {
-                $json.PSObject.Properties | ForEach-Object {
-                    $value = $_.Value
-                    # Normalize legacy SwitchParameter objects saved as {"IsPresent": true/false}
-                    if ($value -is [PSCustomObject] -and $value.PSObject.Properties.Name -contains 'IsPresent') {
-                        $value = [bool]$value.IsPresent
-                    }
-                    # Restore SecureString values (keys ending in 'Password')
-                    elseif ($_.Name -like '*Password' -and $value -is [string] -and $value.Length -gt 0) {
-                        $value = ConvertTo-SecureString $value
-                    }
-                    $State[$_.Name] = $value
+        if (Test-Path -LiteralPath $StateFile -ErrorAction Stop) {
+            $json = Get-Content -LiteralPath $StateFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($json -isnot [PSCustomObject] -or
+                ($json.StateVersion -isnot [int] -and $json.StateVersion -isnot [long]) -or
+                $json.StateVersion -ne $STATE_VERSION) {
+                throw "Unsupported or invalid installation state in $StateFile. The file was not changed; use the original script to resume that installation."
+            }
+            foreach ($Name in @('InstallPath', 'SourcePath', 'ExSetupVersion', 'TranscriptFile')) {
+                if ($json.$Name -isnot [string] -or [string]::IsNullOrWhiteSpace($json.$Name)) {
+                    throw "Invalid installation state in ${StateFile}: $Name is missing or invalid. The file was not changed."
                 }
+            }
+            foreach ($Name in @('InstallPhase', 'LastSuccessfulPhase')) {
+                if (($json.$Name -isnot [int] -and $json.$Name -isnot [long]) -or $json.$Name -lt 0 -or $json.$Name -gt 6) {
+                    throw "Invalid installation state in ${StateFile}: $Name is missing or invalid. The file was not changed."
+                }
+            }
+            foreach ($Name in @('EnableTLS12', 'EnableTLS13', 'DisableTLS10', 'DisableTLS11')) {
+                if ($null -ne $json.$Name -and $json.$Name -isnot [bool]) {
+                    throw "Invalid installation state in ${StateFile}: $Name must be true, false, or omitted. The file was not changed."
+                }
+            }
+            if ($null -ne $json.UseTrialProductKey -and $json.UseTrialProductKey -isnot [bool]) {
+                throw "Invalid product key state in $StateFile. The file was not changed."
+            }
+            foreach ($Property in $json.PSObject.Properties) {
+                $value = $Property.Value
+                if ($Property.Name -eq 'ProductKey' -and $null -ne $value -and
+                    ($value -isnot [string] -or $value.Length -eq 0)) {
+                    throw "Invalid product key state in $StateFile. The file was not changed."
+                }
+                if (($Property.Name -like '*Password' -or $Property.Name -eq 'ProductKey') -and $value -is [string] -and $value.Length -gt 0) {
+                    $value = ConvertTo-SecureString $value -ErrorAction Stop
+                }
+                $State[$Property.Name] = $value
             }
             Write-Verbose "State information loaded from $StateFile"
         }
@@ -469,7 +524,6 @@ process {
 
     function Get-SetupTextVersion( $FileVersion) {
         $Versions = @{
-            $EX2016SETUPEXE_CU23 = 'Exchange Server 2016 Cumulative Update 23'
             $EX2019SETUPEXE_CU10 = 'Exchange Server 2019 CU10'
             $EX2019SETUPEXE_CU11 = 'Exchange Server 2019 CU11'
             $EX2019SETUPEXE_CU12 = 'Exchange Server 2019 CU12'
@@ -477,6 +531,7 @@ process {
             $EX2019SETUPEXE_CU14 = 'Exchange Server 2019 CU14'
             $EX2019SETUPEXE_CU15 = 'Exchange Server 2019 CU15'
             $EXSESETUPEXE_RTM    = 'Exchange Server SE RTM'
+            $EXSESETUPEXE_CU1    = 'Exchange Server SE CU1'
         }
         $res = "Unsupported version (build $FileVersion)"
         $Versions.GetEnumerator() | Sort-Object -Property { [System.Version]$_.Name } | ForEach-Object {
@@ -496,6 +551,26 @@ process {
             $res = 0
         }
         return $res
+    }
+
+    function Get-InstalledExchangeVersion {
+        $SetupPath = (Get-ItemProperty -Path $EXCHANGEINSTALLKEY -Name MsiInstallPath -ErrorAction Stop).MsiInstallPath
+        $Version = Get-DetectedFileVersion (Join-Path $SetupPath 'bin\ExSetup.exe')
+        $ParsedVersion = $null
+        if (-not [version]::TryParse([string]$Version, [ref]$ParsedVersion)) {
+            throw 'Cannot determine the installed Exchange version.'
+        }
+        return $ParsedVersion
+    }
+
+    function Get-RequiredExchangeDomainLevel ([version]$Version) {
+        if ($Version -ge [version]$EX2019SETUPEXE_CU12) {
+            return $EX2019_CU12MINDOMAINLEVEL
+        }
+        if ($Version -ge [version]$EX2019SETUPEXE_CU11) {
+            return $EX2019_CU11MINDOMAINLEVEL
+        }
+        return $EX2019_CU10MINDOMAINLEVEL
     }
 
     function Write-MyOutput( $Text) {
@@ -554,10 +629,10 @@ process {
         $res = $true
         if ( !( Test-Path $(Join-Path $InstallPath $Filename))) {
             if ( $URL) {
-                Write-MyOutput "Package $Package not found, downloading to $FileName"
+                Write-MyOutput "Package $Package not found, downloading to $FileName" | Out-Host
                 try {
                     Write-MyVerbose "Source: $URL"
-                    Start-BitsTransfer -Source $URL -Destination $(Join-Path $InstallPath $Filename)
+                    Start-BitsTransfer -Source $URL -Destination $(Join-Path $InstallPath $Filename) -ErrorAction Stop
                 }
                 catch {
                     Write-MyError 'Problem downloading package from URL'
@@ -573,10 +648,6 @@ process {
             Write-MyVerbose "Located $Package ($InstallPath\$FileName)"
         }
         return $res
-    }
-
-    function Get-CurrentUserName {
-        return [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     }
 
     function Test-Admin {
@@ -615,9 +686,10 @@ process {
 
     function Enable-RunOnce {
         Write-MyOutput 'Set script to run once after reboot'
-        $RunOnce = "$PSHome\powershell.exe -NoProfile -ExecutionPolicy Unrestricted -Command `"& `'$ScriptFullName`' -InstallPath `'$InstallPath`'`""
+        $QuotedInstallPath = '"' + ($InstallPath -replace '(\\+)$', '$1$1') + '"'
+        $RunOnce = '"{0}" -NoProfile -ExecutionPolicy Unrestricted -File "{1}" -InstallPath {2}' -f (Join-Path $PSHome 'powershell.exe'), $ScriptFullName, $QuotedInstallPath
         Write-MyVerbose "RunOnce: $RunOnce"
-        New-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name "$ScriptName" -Value "$RunOnce" -ErrorAction SilentlyContinue | Out-Null
+        New-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name "$ScriptName" -Value "$RunOnce" -Force -ErrorAction Stop | Out-Null
     }
 
     function Disable-UAC {
@@ -733,37 +805,132 @@ process {
 
     function Enable-AutoLogon {
         Write-MyVerbose 'Enabling Automatic Logon'
-        $PlainTextPassword = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR( $State['AdminPassword'] ))
-        $PlainTextAccount = $State['AdminAccount']
-        $WinlogonKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-        Set-ItemProperty -Path $WinlogonKey -Name AutoAdminLogon -Value 1 -Force | Out-Null
-        Set-ItemProperty -Path $WinlogonKey -Name DefaultUserName -Value $PlainTextAccount -Force | Out-Null
-        Set-ItemProperty -Path $WinlogonKey -Name DefaultPassword -Value $PlainTextPassword -Force | Out-Null
+        $Pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($State['AdminPassword'])
+        try {
+            $PlainTextPassword = [Runtime.InteropServices.Marshal]::PtrToStringAuto($Pointer)
+            $WinlogonKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            Set-ItemProperty -Path $WinlogonKey -Name DefaultUserName -Value $State['AdminAccount'] -Force -ErrorAction Stop | Out-Null
+            Set-ItemProperty -Path $WinlogonKey -Name DefaultPassword -Value $PlainTextPassword -Force -ErrorAction Stop | Out-Null
+            Set-ItemProperty -Path $WinlogonKey -Name AutoAdminLogon -Value 1 -Force -ErrorAction Stop | Out-Null
+        }
+        finally {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Pointer)
+            $PlainTextPassword = $null
+        }
     }
 
     function Disable-AutoLogon {
         Write-MyVerbose 'Disabling Automatic Logon'
-        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoAdminLogon -ErrorAction SilentlyContinue | Out-Null
-        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name DefaultUserName -ErrorAction SilentlyContinue | Out-Null
-        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name DefaultPassword -ErrorAction SilentlyContinue | Out-Null
+        $WinlogonKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $Names = (Get-Item -Path $WinlogonKey -ErrorAction Stop).GetValueNames()
+        $Failures = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($Name in @('AutoAdminLogon', 'DefaultPassword', 'DefaultUserName')) {
+            if ($Names -contains $Name) {
+                try {
+                    Remove-ItemProperty -Path $WinlogonKey -Name $Name -ErrorAction Stop
+                }
+                catch {
+                    $Failures.Add(('Failed to remove {0}: {1}' -f $Name, $_.Exception.Message))
+                }
+            }
+        }
+        if ($Failures.Count) {
+            throw ($Failures -join '; ')
+        }
+    }
+
+    function Get-OpenFileSecurityWarningState {
+        $Settings = @(
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations'; Name = 'LowRiskFileTypes' },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments'; Name = 'SaveZoneInformation' },
+            @{ Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations'; Name = 'LowRiskFileTypes' },
+            @{ Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments'; Name = 'SaveZoneInformation' }
+        )
+        foreach ($Setting in $Settings) {
+            $Item = $null
+            if (Test-Path -LiteralPath $Setting.Path -ErrorAction Stop) {
+                $Item = Get-Item -LiteralPath $Setting.Path -ErrorAction Stop
+            }
+            $Exists = $null -ne $Item -and $Item.GetValueNames() -contains $Setting.Name
+            [PSCustomObject]@{
+                Path   = $Setting.Path
+                Name   = $Setting.Name
+                Exists = $Exists
+                Kind   = if ($Exists) { [string]$Item.GetValueKind($Setting.Name) } else { $null }
+                Value  = if ($Exists) { $Item.GetValue($Setting.Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { $null }
+            }
+        }
+    }
+
+    function Test-OpenFileSecurityWarningState {
+        $Allowed = @{
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations|LowRiskFileTypes'   = $true
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments|SaveZoneInformation' = $true
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations|LowRiskFileTypes'   = $true
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments|SaveZoneInformation' = $true
+        }
+        foreach ($Setting in @($State['FileSecurityPolicy'])) {
+            $Key = '{0}|{1}' -f $Setting.Path, $Setting.Name
+            if (-not $Allowed.ContainsKey($Key) -or $Setting.Exists -isnot [bool] -or
+                ($Setting.Exists -and $Setting.Kind -notin @('String', 'ExpandString', 'Binary', 'DWord', 'MultiString', 'QWord', 'None'))) {
+                return $false
+            }
+            $Allowed.Remove($Key)
+        }
+        return $Allowed.Count -eq 0
     }
 
     function Disable-OpenFileSecurityWarning {
         Write-MyVerbose 'Disabling File Security Warning dialog'
-        New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' -ErrorAction SilentlyContinue | Out-Null
-        New-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' -Name 'LowRiskFileTypes' -Value '.exe;.msp;.msu;.msi' -ErrorAction SilentlyContinue | Out-Null
-        New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' -ErrorAction SilentlyContinue | Out-Null
-        New-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' -Name 'SaveZoneInformation' -Value 1 -ErrorAction SilentlyContinue | Out-Null
-        Remove-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' -Name 'LowRiskFileTypes' -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' -Name 'SaveZoneInformation' -ErrorAction SilentlyContinue
+        if (-not (Test-OpenFileSecurityWarningState)) {
+            throw 'Invalid file security policy snapshot in installation state.'
+        }
+        foreach ($Setting in $State['FileSecurityPolicy']) {
+            if ($Setting.Path -like 'HKCU:*') {
+                if (-not (Test-Path -LiteralPath $Setting.Path -ErrorAction Stop)) {
+                    New-Item -Path $Setting.Path -Force -ErrorAction Stop | Out-Null
+                }
+                if ($Setting.Name -eq 'LowRiskFileTypes') {
+                    New-ItemProperty -Path $Setting.Path -Name $Setting.Name -Value '.exe;.msp;.msu;.msi' -PropertyType String -Force -ErrorAction Stop | Out-Null
+                }
+                else {
+                    New-ItemProperty -Path $Setting.Path -Name $Setting.Name -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+                }
+            }
+            elseif ($Setting.Exists) {
+                Remove-ItemProperty -Path $Setting.Path -Name $Setting.Name -ErrorAction Stop
+            }
+        }
     }
 
     function Enable-OpenFileSecurityWarning {
-        Write-MyVerbose 'Enabling File Security Warning dialog'
-        Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' -Name 'LowRiskFileTypes' -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' -Name 'SaveZoneInformation' -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations' -Name 'LowRiskFileTypes' -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' -Name 'SaveZoneInformation' -ErrorAction SilentlyContinue
+        Write-MyVerbose 'Restoring File Security Warning settings'
+        if (-not (Test-OpenFileSecurityWarningState)) {
+            throw 'Invalid file security policy snapshot in installation state.'
+        }
+        foreach ($Setting in $State['FileSecurityPolicy']) {
+            if ($Setting.Exists) {
+                if (-not (Test-Path -LiteralPath $Setting.Path -ErrorAction Stop)) {
+                    New-Item -Path $Setting.Path -Force -ErrorAction Stop | Out-Null
+                }
+                $Item = Get-Item -Path $Setting.Path -ErrorAction Stop
+                $Value = switch ($Setting.Kind) {
+                    'Binary' { , [byte[]]$Setting.Value }
+                    'None' { , [byte[]]$Setting.Value }
+                    'MultiString' { , [string[]]$Setting.Value }
+                    'DWord' { [int]$Setting.Value }
+                    'QWord' { [long]$Setting.Value }
+                    default { $Setting.Value }
+                }
+                $Item.SetValue($Setting.Name, $Value, [Microsoft.Win32.RegistryValueKind]$Setting.Kind)
+            }
+            elseif (Test-Path -LiteralPath $Setting.Path -ErrorAction Stop) {
+                $Item = Get-Item -LiteralPath $Setting.Path -ErrorAction Stop
+                if ($Item.GetValueNames() -contains $Setting.Name) {
+                    Remove-ItemProperty -Path $Setting.Path -Name $Setting.Name -ErrorAction Stop
+                }
+            }
+        }
     }
 
     function Invoke-Extract ( $FilePath, $FileName) {
@@ -788,25 +955,28 @@ process {
         if ( Test-Path $FullName) {
             switch ( ([io.fileinfo]$Filename).extension.ToUpper()) {
                 '.MSU' {
-                    $ArgumentList += @( $FullName)
+                    $ArgumentList += @( '"' + $FullName + '"')
                     $ArgumentList += @( '/f')
                     $Cmd = "$env:SystemRoot\System32\WUSA.EXE"
                 }
                 '.MSI' {
                     $ArgumentList += @( '/i')
-                    $ArgumentList += @( $FullName)
+                    $ArgumentList += @( '"' + $FullName + '"')
                     $Cmd = "MSIEXEC.EXE"
                 }
                 '.MSP' {
                     $ArgumentList += @( '/update')
-                    $ArgumentList += @( $FullName)
+                    $ArgumentList += @( '"' + $FullName + '"')
                     $Cmd = 'MSIEXEC.EXE'
                 }
                 default {
                     $Cmd = $FullName
                 }
             }
-            Write-MyVerbose "Executing $Cmd $($ArgumentList -Join ' ')"
+            $DisplayArguments = @($ArgumentList | ForEach-Object {
+                    if ($_ -match '^/ProductKey:') { '/ProductKey:<redacted>' } else { $_ }
+                })
+            Write-MyVerbose "Executing $Cmd $($DisplayArguments -Join ' ')"
             $rval = ( Start-Process -FilePath $Cmd -ArgumentList $ArgumentList -NoNewWindow -PassThru -Wait).Exitcode
             Write-MyVerbose "Process exited with code $rval"
         }
@@ -861,11 +1031,6 @@ process {
         return $rval
     }
 
-    function Test-ExchangeOrganization( $Organization) {
-        $CNC = Get-ForestConfigurationNC
-        return( [ADSI]"LDAP://CN=$Organization,CN=Microsoft Exchange,CN=Services,$CNC")
-    }
-
     function Get-ExchangeForestLevel {
         $CNC = Get-ForestConfigurationNC
         return ( ([ADSI]"LDAP://CN=ms-Exch-Schema-Version-Pt,CN=Schema,$CNC").rangeUpper )
@@ -915,7 +1080,6 @@ process {
             $Job = Start-Job -ScriptBlock $ScriptBlock -ArgumentList $Name, $ConfigNC -Name ('Clear-AutodiscoverSCP-{0}' -f $Name)
             $Global:BackgroundJobs += $Job
             Write-MyOutput ('Started background job to clear AutodiscoverServiceConnectionPoint for {0} (Job ID: {1})' -f $Name, $Job.Id)
-            return $Job
         }
         else {
             $LDAPSearch = New-Object System.DirectoryServices.DirectorySearcher
@@ -975,7 +1139,6 @@ process {
             $Job = Start-Job -ScriptBlock $ScriptBlock -ArgumentList $Name, $ConfigNC, $ServiceBinding -Name ('Set-AutodiscoverSCP-{0}' -f $Name)
             $Global:BackgroundJobs += $Job
             Write-MyVerbose ('Started background job to clear AutodiscoverServiceConnectionPoint for {0} (Job ID: {1})' -f $Name, $Job.Id)
-            return $Job
         }
         else {
             $LDAPSearch = New-Object System.DirectoryServices.DirectorySearcher
@@ -1054,13 +1217,15 @@ process {
                     . "$SetupPath\bin\Exchange.ps1" | Out-Null
                 }
                 else {
-                    . "$SetupPath\bin\RemoteExchange.ps1" | Out-Null
-                    try {
-                        Connect-ExchangeServer (Get-LocalFQDNHostname)
-                    }
-                    catch {
-                        Write-MyError 'Problem loading Exchange module'
-                    }
+                    Add-PSSnapin Microsoft.Exchange.Management.PowerShell.E2010
+                    . "$SetupPath\bin\Exchange.ps1" | Out-Null
+                    #                    . "$SetupPath\bin\RemoteExchange.ps1" | Out-Null
+                    #                    try {
+                    #                        Connect-ExchangeServer (Get-LocalFQDNHostname)
+                    #                    }
+                    #                    catch {
+                    #                        Write-MyError 'Problem loading Exchange module'
+                    #                    }
                 }
 
 
@@ -1090,6 +1255,40 @@ process {
             if ( $State['Upgrade']) {
                 Write-MyOutput 'Will run Setup in upgrade mode'
                 $Params = '/mode:Upgrade', $State['IAcceptSwitch']
+                if ([version]$State['ExSetupVersion'] -ge [version]$EXSESETUPEXE_CU1) {
+                    $TrialKey = '0000-0000-0000-0000-0000'
+                    $Key = $null
+                    if ($State['ProductKey']) {
+                        if ($State['ProductKey'] -isnot [System.Security.SecureString]) {
+                            throw 'Invalid product key state.'
+                        }
+                        $Pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($State['ProductKey'])
+                        try {
+                            $Key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($Pointer)
+                        }
+                        finally {
+                            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Pointer)
+                        }
+                        if ($Key -notmatch '\A[A-Za-z0-9]{4}(-[A-Za-z0-9]{4}){4}\z') {
+                            throw 'ProductKey must contain five groups of four alphanumeric characters.'
+                        }
+                    }
+                    else {
+                        if ($null -eq $State['UseTrialProductKey']) {
+                            $State['UseTrialProductKey'] = (Get-InstalledExchangeVersion) -lt [version]$EXSESETUPEXE_CU1
+                            Save-State $State
+                        }
+                        if ($State['UseTrialProductKey']) {
+                            $Key = $TrialKey
+                        }
+                    }
+                    if ($Key) {
+                        if ($Key -eq $TrialKey) {
+                            Write-MyWarning 'No ProductKey specified, using trial key. You will have 180 days to configure a product key, and will be limited to 5 mailbox databases.'
+                        }
+                        $Params += "/ProductKey:$Key"
+                    }
+                }
             }
             else {
                 $roles = @()
@@ -1138,24 +1337,11 @@ process {
         if (!$State['InstallEdge']) {
             $params = @()
             Write-MyOutput 'Checking Exchange organization existence'
-            if ( $null -ne ( Test-ExchangeOrganization $State['OrganizationName'])) {
+            if (-not (Get-ExchangeOrganization)) {
                 $params += '/PrepareAD', "/OrganizationName:`"$($State['OrganizationName'])`""
             }
             else {
-                Write-MyOutput 'Organization exist; checking Exchange Forest Schema and Domain versions'
-                $forestlvl = Get-ExchangeForestLevel
-                $domainlvl = Get-ExchangeDomainLevel
-                Write-MyOutput "Exchange Forest Schema version: $forestlvl, Domain: $domainlvl)"
-                $MinFFL = $EX2016_MINFORESTLEVEL
-                $MinDFL = $EX2016_MINDOMAINLEVEL
-                if (( $forestlvl -lt $MinFFL) -or ( $domainlvl -lt $MinDFL)) {
-                    Write-MyOutput "Exchange Forest Schema or Domain needs updating (Required: $MinFFL/$MinDFL)"
-                    $params += '/PrepareAD'
-
-                }
-                else {
-                    Write-MyOutput 'Active Directory looks already updated'
-                }
+                $params += '/PrepareAD'
             }
         }
         if ($params.count -gt 0) {
@@ -1163,9 +1349,10 @@ process {
                 Write-MyOutput "Preparing AD, Exchange organization will be $($State['OrganizationName'])"
             }
             $params += $State['IAcceptSwitch']
-            Invoke-Process $State['SourcePath'] 'setup.exe' $params
-            if ( ( $null -eq ( Test-ExchangeOrganization $State['OrganizationName'])) -or
-                ( (Get-ExchangeForestLevel) -lt $MinFFL) -or
+            $Result = Invoke-Process $State['SourcePath'] 'setup.exe' $params
+            $MinDFL = Get-RequiredExchangeDomainLevel ([version]$State['ExSetupVersion'])
+            if ( $Result -ne 0 -or -not (Get-ExchangeOrganization) -or
+                ( (Get-ExchangeForestLevel) -lt $EX2019_MINFORESTLEVEL) -or
                 ( (Get-ExchangeDomainLevel) -lt $MinDFL)) {
                 Write-MyError 'Problem updating schema, domain or Exchange organization. Please consult the Exchange setup log, i.e. C:\ExchangeSetupLogs\ExchangeSetup.log'
                 exit $ERR_PROBLEMADPREPARE
@@ -1183,39 +1370,44 @@ process {
             $Feats = [array]'ADLDS'
         }
         else {
-            if ( [System.Version]$WS2019_PREFULL -ge [System.Version]$MajorOSVersion) {
+            $Feats = 'Server-Media-Foundation', 'NET-Framework-45-Core', 'NET-Framework-45-ASPNET',
+            'NET-WCF-HTTP-Activation45', 'NET-WCF-Pipe-Activation45', 'NET-WCF-TCP-Activation45',
+            'NET-WCF-TCP-PortSharing45', 'RPC-over-HTTP-proxy', 'RSAT-Clustering',
+            'RSAT-Clustering-CmdInterface', 'RSAT-Clustering-PowerShell', 'WAS-Process-Model',
+            'Web-Asp-Net45', 'Web-Basic-Auth', 'Web-Client-Auth', 'Web-Digest-Auth',
+            'Web-Dir-Browsing', 'Web-Dyn-Compression', 'Web-Http-Errors', 'Web-Http-Logging',
+            'Web-Http-Redirect', 'Web-Http-Tracing', 'Web-ISAPI-Ext', 'Web-ISAPI-Filter',
+            'Web-Metabase', 'Web-Mgmt-Service', 'Web-Net-Ext45', 'Web-Request-Monitor',
+            'Web-Server', 'Web-Stat-Compression', 'Web-Static-Content', 'Web-Windows-Auth',
+            'Web-WMI', 'RSAT-ADDS'
 
-                # WS2019, WS2022, WS2025
-                $Feats = 'Server-Media-Foundation', 'NET-Framework-45-Core', 'NET-Framework-45-ASPNET',
-                'NET-WCF-HTTP-Activation45', 'NET-WCF-Pipe-Activation45', 'NET-WCF-TCP-Activation45',
-                'NET-WCF-TCP-PortSharing45', 'RPC-over-HTTP-proxy', 'RSAT-Clustering',
-                'RSAT-Clustering-CmdInterface', 'RSAT-Clustering-PowerShell', 'WAS-Process-Model',
-                'Web-Asp-Net45', 'Web-Basic-Auth', 'Web-Client-Auth', 'Web-Digest-Auth',
-                'Web-Dir-Browsing', 'Web-Dyn-Compression', 'Web-Http-Errors', 'Web-Http-Logging',
-                'Web-Http-Redirect', 'Web-Http-Tracing', 'Web-ISAPI-Ext', 'Web-ISAPI-Filter',
-                'Web-Metabase', 'Web-Mgmt-Service', 'Web-Net-Ext45', 'Web-Request-Monitor',
-                'Web-Server', 'Web-Stat-Compression', 'Web-Static-Content', 'Web-Windows-Auth',
-                'Web-WMI', 'RSAT-ADDS'
-
-                if ( !( Test-ServerCore)) {
-                    $Feats += 'RSAT-Clustering-Mgmt', 'Web-Mgmt-Console', 'Windows-Identity-Foundation'
-                }
-            }
-            else {
-                # WS2016
-                $Feats = 'NET-Framework-45-Core', 'NET-Framework-45-ASPNET', 'NET-WCF-HTTP-Activation45', 'NET-WCF-Pipe-Activation45', 'NET-WCF-TCP-Activation45', 'NET-WCF-TCP-PortSharing45', 'Server-Media-Foundation', 'RPC-over-HTTP-proxy', 'RSAT-Clustering', 'RSAT-Clustering-CmdInterface', 'RSAT-Clustering-Mgmt', 'RSAT-Clustering-PowerShell', 'WAS-Process-Model', 'Web-Asp-Net45', 'Web-Basic-Auth', 'Web-Client-Auth', 'Web-Digest-Auth', 'Web-Dir-Browsing', 'Web-Dyn-Compression', 'Web-Http-Errors', 'Web-Http-Logging', 'Web-Http-Redirect', 'Web-Http-Tracing', 'Web-ISAPI-Ext', 'Web-ISAPI-Filter', 'Web-Lgcy-Mgmt-Console', 'Web-Metabase', 'Web-Mgmt-Console', 'Web-Mgmt-Service', 'Web-Net-Ext45', 'Web-Request-Monitor', 'Web-Server', 'Web-Stat-Compression', 'Web-Static-Content', 'Web-Windows-Auth', 'Web-WMI', 'Windows-Identity-Foundation', 'RSAT-ADDS'
+            if ( !( Test-ServerCore)) {
+                $Feats += 'RSAT-Clustering-Mgmt', 'Web-Mgmt-Console', 'Windows-Identity-Foundation'
             }
         }
         $Feats += 'Bits'
 
-        Install-WindowsFeature $Feats | Out-Null
+        $Result = Install-WindowsFeature $Feats -ErrorAction Stop
+        if (-not $Result.Success) {
+            Write-MyError "Windows feature installation failed: $($Result.ExitCode)"
+            exit $ERR_PROBLEMADDINGFEATURE
+        }
 
+        $PendingFeatures = @()
         foreach ( $Feat in $Feats) {
-            if ( !( Get-WindowsFeature ($Feat))) {
+            $Feature = Get-WindowsFeature -Name $Feat -ErrorAction Stop
+            if ($Feature.Installed) {
+                continue
+            }
+            if ($Result.RestartNeeded -eq 'Yes' -and $Feature.InstallState -eq 'InstallPending') {
+                $PendingFeatures += $Feat
+            }
+            else {
                 Write-MyError "Feature $Feat appears not to be installed"
                 exit $ERR_PROBLEMADDINGFEATURE
             }
         }
+        $State['PendingWindowsFeatures'] = $PendingFeatures
 
         'NET-WCF-MSMQ-Activation45', 'MSMQ' | ForEach-Object {
             if ( Get-WindowsFeature -Name $_) {
@@ -1242,14 +1434,7 @@ process {
                         $PresenceKey = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products\$ID" -Name 'DisplayName' -ErrorAction SilentlyContinue).DisplayName
                         if ( !( $PresenceKey)) {
                             # Check for installed Exchange IUs
-                            switch ( $State["MajorSetupVersion"]) {
-                                $EX2016_MAJOR {
-                                    $IUPath = 'Exchange 2016'
-                                }
-                                default {
-                                    $IUPath = 'Exchange 2019'
-                                }
-                            }
+                            $IUPath = 'Exchange 2019'
                             $PresenceKey = (Get-ItemProperty -Path ('HKLM:\Software\Microsoft\Updates\{0}\{1}' -f $IUPath, $ID) -Name 'PackageName' -ErrorAction SilentlyContinue).PackageName
                         }
                     }
@@ -1314,7 +1499,8 @@ process {
                 # Don't check post-installation
                 $PresenceKey = $true
             }
-            if ( ( @(3010, -2145124329) -contains $rval) -or $PresenceKey) {
+            if ($rval -in @(0, 3010, 1638, -2145124329) -and
+                ($rval -in @(3010, -2145124329) -or $PresenceKey)) {
                 switch ( $rval) {
                     3010: {
                         Write-MyVerbose "Installation $Package successful, reboot required"
@@ -1397,6 +1583,26 @@ process {
     function Test-Preflight {
         Write-MyOutput 'Performing preflight checks'
 
+        if ([version]$FullOSVersion -lt [version]$WS2019_PREFULL) {
+            Write-MyError 'Windows Server 2019 or later is required.'
+            exit $ERR_UNEXPECTEDOS
+        }
+
+        $State['ExSetupVersion'] = Get-DetectedFileVersion (Join-Path $State['SourcePath'] 'Setup\ServerRoles\Common\ExSetup.exe')
+        $SetupVersion = $null
+        if (-not [version]::TryParse([string]$State['ExSetupVersion'], [ref]$SetupVersion)) {
+            Write-MyError 'Cannot determine the Exchange setup version from the source media.'
+            exit $ERR_MISSINGEXCHANGESETUP
+        }
+        if ($SetupVersion.Major -ne 15 -or $SetupVersion.Minor -ne 2 -or $SetupVersion -lt [version]$EX2019SETUPEXE_CU10) {
+            Write-MyError 'Unsupported version of Exchange detected. Exchange 2016 and earlier are not supported; use Exchange 2019 CU10 or later, or Exchange SE.'
+            exit $ERR_UNSUPPORTEDEX
+        }
+        $State['MajorSetupVersion'] = [decimal]$EX2019_MAJOR
+        $State['MinorSetupVersion'] = [decimal]('{0}.{1}' -f $SetupVersion.Build, $SetupVersion.Revision)
+        $State['SetupVersionText'] = Get-SetupTextVersion ($SetupVersion.ToString())
+        Write-MyOutput ('ExSetup version: {0}' -f $State['SetupVersionText'])
+
         $Computer = Get-LocalFQDNHostname
         if ( $Computer) {
             Write-MyOutput "Computer name is $Computer"
@@ -1409,13 +1615,7 @@ process {
             exit $ERR_CANTCREATETEMPFOLDER
         }
 
-        if ( [System.Version]$MajorOSVersion -ge [System.Version]$WS2016_MAJOR ) {
-            Write-MyOutput "Operating System is $($MajorOSVersion).$($MinorOSVersion)"
-        }
-        else {
-            Write-MyError 'The following Operating Systems are supported: Windows Server 2019, Windows Server 2022 (Exchange 2019) or Windows Server 2025 (Exchange 2019 CU15+)'
-            exit $ERR_UNEXPECTEDOS
-        }
+        Write-MyOutput "Operating System is $($MajorOSVersion).$($MinorOSVersion)"
         Write-MyOutput ('Server core mode: {0}' -f (Test-ServerCore))
 
         $NetVersion = Get-NETVersion
@@ -1512,29 +1712,6 @@ process {
             Write-MyOutput "Exchange setup located at $(Join-Path $($State['SourcePath']) "setup.exe")"
         }
 
-        $State['ExSetupVersion'] = Get-DetectedFileVersion "$($State['SourcePath'])\Setup\ServerRoles\Common\ExSetup.exe"
-        $SetupVersion = $State['ExSetupVersion']
-        $State['SetupVersionText'] = Get-SetupTextVersion $SetupVersion
-        Write-MyOutput ('ExSetup version: {0}' -f $State['SetupVersionText'])
-        if ( $SetupVersion) {
-            $Num = $SetupVersion.split('.') | ForEach-Object { [string]([int]$_)
-            }
-            $MajorSetupVersion = [decimal]($num[0] + '.' + $num[1])
-            $MinorSetupVersion = [decimal]($num[2] + '.' + $num[3])
-        }
-        else {
-            $MajorSetupVersion = 0
-            $MinorSetupVersion = 0
-        }
-        $State['MajorSetupVersion'] = $MajorSetupVersion
-        $State['MinorSetupVersion'] = $MinorSetupVersion
-
-        if ( ($MajorSetupVersion -eq $EX2019_MAJOR -and [System.Version]$SetupVersion -lt [System.Version]$EX2019SETUPEXE_CU10) -or
-            ($MajorSetupVersion -eq $EX2016_MAJOR -and [System.Version]$SetupVersion -lt [System.Version]$EX2016SETUPEXE_CU23) ) {
-            Write-MyError 'Unsupported version of Exchange detected; only Exchange SE, Exchange 2019 CU10 or later, or Exchange 2016 CU23 are supported'
-            exit $ERR_UNSUPPORTEDEX
-        }
-
         if ( !($State['InstallEdge']) -and [System.Version]$SetupVersion -ge $EX2019SETUPEXE_CU15) {
             $Ex2013Exists = Get-ExchangeServerObjects | Where-Object { $_.serialNumber[0] -like 'Version 15.0*' }
             if ( $Ex2013Exists) {
@@ -1545,11 +1722,6 @@ process {
 
         if ( [System.Version]$FullOSVersion -ge $WS2025_PREFULL -and [System.Version]$SetupVersion -lt $EX2019SETUPEXE_CU15) {
             Write-MyError 'Windows Server 2025 is only supported for Exchange 2019 CU15 or later.'
-            exit $ERR_UNEXPECTEDOS
-        }
-
-        if ( [System.Version]$FullOSVersion -lt $WS2019_PREFULL -and [System.Version]$MajorSetupVersion -lt [System.Version]$EX2019_MAJOR) {
-            Write-MyError 'Exchange 2019/SE is only supported on Windows Server 2019, Windows Server 2022 or Windows Server 2025 (CU15+)'
             exit $ERR_UNEXPECTEDOS
         }
 
@@ -1624,10 +1796,23 @@ process {
                 }
             }
         }
+        if ($State['Upgrade'] -or (Test-Path $EXCHANGEINSTALLKEY)) {
+            try {
+                $InstalledVersion = Get-InstalledExchangeVersion
+            }
+            catch {
+                Write-MyError "Cannot determine the installed Exchange version: $_"
+                exit $ERR_UNSUPPORTEDEX
+            }
+            if ($InstalledVersion.Major -ne 15 -or $InstalledVersion.Minor -ne 2) {
+                Write-MyError 'Unsupported version of Exchange detected. Exchange 2016 and earlier cannot be upgraded in place.'
+                exit $ERR_UNSUPPORTEDEX
+            }
+        }
         Write-MyOutput 'Checking NIC configuration ..'
         if (! (Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True AND DHCPEnabled=False')) {
             $AzureHosted = Get-Service | Where-Object { $_.Name -ieq 'Windows Azure Guest Agent' -or $_.Name -ieq 'Windows Azure Network Agent' -or $_.Name -ieq 'Windows Azure Telemetry Service' }
-            if ( $AzureHosted) {
+            if ( -not $AzureHosted) {
                 Write-MyError "System doesn't have a static IP addresses configured"
                 exit $ERR_NOFIXEDIPADDRESS
             }
@@ -1664,14 +1849,8 @@ process {
         }
         if ( !($State['InstallEdge'])) {
             Write-MyOutput 'Checking Exchange Forest Schema Version'
-            if ( $State['MajorSetupVersion'] -ge $EX2019_MAJOR) {
-                $minFFL = $EX2019_MINFORESTLEVEL
-                $minDFL = $EX2019_MINDOMAINLEVEL
-            }
-            else {
-                $minFFL = $EX2016_MINFORESTLEVEL
-                $minDFL = $EX2016_MINDOMAINLEVEL
-            }
+            $minFFL = $EX2019_MINFORESTLEVEL
+            $minDFL = Get-RequiredExchangeDomainLevel $SetupVersion
             $EFL = Get-ExchangeForestLevel
             if ( $EFL) {
                 Write-MyOutput "Exchange Forest Schema Version is $EFL"
@@ -1711,24 +1890,11 @@ process {
 
             Write-MyOutput 'Checking Forest Functional Level'
             $FFL = Get-ForestFunctionalLevel
-            if ( $State['MajorSetupVersion'] -eq $EX2019_MAJOR) {
-                if ( $FFL -lt $FFL_2012R2) {
-                    Write-MyError ('Exchange Server 2019 or later requires Forest Functionality Level 2012R2 ({0}).' -f $FFL)
-                    exit $ERR_ADFORESTLEVEL
-                }
-                else {
-                    Write-MyOutput ('Forest Functional Level is {0} ({1})' -f $FFL, (Get-FFLText $FFL))
-                }
+            if ( $FFL -lt $FFL_2012R2) {
+                Write-MyError ('Exchange Server 2019 or later requires Forest Functionality Level 2012R2 ({0}).' -f $FFL)
+                exit $ERR_ADFORESTLEVEL
             }
-            else {
-                if ( $FFL -lt $FFL_2012) {
-                    Write-MyError ('Exchange Server 2016 or later requires Forest Functionality Level 2012 ({0}).' -f $FFL)
-                    exit $ERR_ADFORESTLEVEL
-                }
-                else {
-                    Write-MyOutput ('Forest Functional Level is OK ({0})' -f $FFL)
-                }
-            }
+            Write-MyOutput ('Forest Functional Level is {0} ({1})' -f $FFL, (Get-FFLText $FFL))
         }
         if ( Get-PSExecutionPolicy) {
             # Referring to http://support.microsoft.com/kb/2810617/en
@@ -1791,16 +1957,8 @@ process {
             Write-MyVerbose 'System configured to use Automatic Managed Pagefile, reconfiguring'
             try {
                 $InstalledMem = $CS.TotalPhysicalMemory
-                if ( $State["MajorSetupVersion"] -ge $EX2019_MAJOR) {
-                    # 25% of RAM
-                    $DesiredSize = [int]($InstalledMem / 4 / 1MB)
-                    Write-MyVerbose ('Configuring PageFile to 25% of Total Memory: {0}MB' -f $DesiredSize)
-                }
-                else {
-                    # RAM + 10 MB, with maximum of 32GB + 10MB
-                    $DesiredSize = (($InstalledMem + 10MB), (32GB + 10MB) | Measure-Object -Minimum).Minimum / 1MB
-                    Write-MyVerbose ('Configuring PageFile Total Memory+10MB with maximum of 32GB+10MB: {0}MB' -f $DesiredSize)
-                }
+                $DesiredSize = [int]($InstalledMem / 4 / 1MB)
+                Write-MyVerbose ('Configuring PageFile to 25% of Total Memory: {0}MB' -f $DesiredSize)
                 Set-CimInstance -InputObject $CS -Property @{AutomaticManagedPagefile = $false }
                 $CPF = Get-CimInstance -ClassName Win32_PageFileSetting
                 Set-CimInstance -InputObject $CPF -Property @{InitialSize = $DesiredSize; MaximumSize = $DesiredSize }
@@ -1899,6 +2057,440 @@ process {
         }
     }
 
+    function Remove-LegacyECC {
+        $RegKey = 'HKLM:\SOFTWARE\Microsoft\ExchangeServer\v15\Diagnostics'
+        $RegName = 'EnableEccCertificateSupport'
+        if (Test-Path $RegKey) {
+            $Properties = Get-ItemProperty -Path $RegKey -ErrorAction Stop
+            $Property = $Properties.PSObject.Properties[$RegName]
+            if ($null -ne $Property) {
+                if ([string]$Property.Value -eq '1') {
+                    Remove-ItemProperty -Path $RegKey -Name $RegName -ErrorAction Stop
+                    Write-MyOutput 'Removed the legacy ECC certificate support registry value.'
+                }
+                else {
+                    Write-MyWarning "Retaining the existing $RegName value; it is not enabled."
+                }
+            }
+        }
+    }
+
+    function Enable-CU1SmtpTLS13 {
+        if ($State['InstallEdge']) {
+            $RegKey = 'HKLM:\SOFTWARE\Microsoft\ExchangeServer\v15\Diagnostics'
+            $RegName = 'Tls13AdditionalProcesses'
+            if (-not (Test-Path $RegKey)) {
+                New-Item -Path $RegKey -Force -ErrorAction Stop | Out-Null
+            }
+            $Properties = Get-ItemProperty -Path $RegKey -ErrorAction Stop
+            $Property = $Properties.PSObject.Properties[$RegName]
+            if ($null -eq $Property -or [string]::IsNullOrWhiteSpace([string]$Property.Value)) {
+                New-ItemProperty -Path $RegKey -Name $RegName -Value 'EdgeTransport' -PropertyType String -Force -ErrorAction Stop | Out-Null
+            }
+            elseif ([string]$Property.Value -ne 'EdgeTransport') {
+                Write-MyWarning "Cannot configure $RegName without overwriting existing process settings. Configure EdgeTransport manually."
+                return
+            }
+            Write-MyOutput 'SMTP TLS 1.3 is configured for Edge Transport.'
+        }
+        else {
+            $LocalServer = Get-ExchangeServer -Identity $env:COMPUTERNAME -ErrorAction Stop
+            $ResolvedSources = @{}
+            foreach ($Connector in @(Get-SendConnector -ErrorAction Stop)) {
+                $Sources = @($Connector.SourceTransportServers)
+                $MatchesLocal = $false
+                $AllSourcesReady = $true
+                foreach ($Source in $Sources) {
+                    $SourceKey = [string]$Source
+                    if (-not $ResolvedSources.ContainsKey($SourceKey)) {
+                        $ResolvedSources[$SourceKey] = Get-ExchangeServer -Identity $Source -ErrorAction Stop
+                    }
+                    $SourceServer = $ResolvedSources[$SourceKey]
+                    if ($SourceServer.Guid -eq $LocalServer.Guid) {
+                        $MatchesLocal = $true
+                    }
+                    $SourceVersion = $null
+                    $DisplayVersion = $SourceServer.AdminDisplayVersion
+                    if (-not [version]::TryParse(('{0}.{1}.{2}.{3}' -f $DisplayVersion.Major, $DisplayVersion.Minor, $DisplayVersion.Build, $DisplayVersion.Revision), [ref]$SourceVersion) -or
+                        $SourceVersion -lt [version]$EXSESETUPEXE_CU1) {
+                        $AllSourcesReady = $false
+                    }
+                }
+                if ($MatchesLocal) {
+                    if ($Sources.Count -gt 1) {
+                        Write-MyWarning ("Send connector {0} is shared by source servers: {1}" -f $Connector.Name, ($Sources -join ', '))
+                    }
+                    if (-not $Connector.FrontendProxyEnabled) {
+                        if (-not $AllSourcesReady) {
+                            Write-MyWarning ("Skipping frontend proxy for send connector {0}; all source servers must be on Exchange SE CU1 or later with a known version." -f $Connector.Name)
+                            continue
+                        }
+                        Set-SendConnector -Identity $Connector.Identity -FrontendProxyEnabled $true -ErrorAction Stop
+                        Write-MyOutput ("Enabled frontend proxy for send connector {0}; all source servers are Exchange SE CU1 or later." -f $Connector.Name)
+                    }
+                }
+            }
+        }
+    }
+
+    function Enable-EASVersionBlock {
+        $Name = 'BlockOldEASProtocolVersions'
+        $Section = 'BlockOldProtocolVersionsForEnterprise'
+        $Parameters = @('Enabled=true', 'BlockedbyProtocolVersionsForEnterprise=20,21,25,120,121,140,141,160')
+        $Overrides = @(Get-SettingOverride -ErrorAction Stop | Where-Object {
+                $_.Name -eq $Name -or ($_.ComponentName -eq 'ActiveSync' -and $_.SectionName -eq $Section)
+            })
+        if ($Overrides.Count -gt 0) {
+            $Equivalent = @($Overrides | Where-Object {
+                    $CurrentParameters = @($_.Parameters | ForEach-Object { ($_ -replace '\s', '').ToLowerInvariant() } | Sort-Object)
+                    $_.ComponentName -eq 'ActiveSync' -and $_.SectionName -eq $Section -and
+                    -not $_.Server -and -not $_.MinVersion -and -not $_.MaxVersion -and
+                    $CurrentParameters.Count -eq 2 -and
+                    ($CurrentParameters -join '|') -eq (($Parameters | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object) -join '|')
+                })
+            if ($Overrides.Count -ne 1 -or $Equivalent.Count -ne 1) {
+                Write-MyWarning 'A conflicting ActiveSync version override exists; leaving it unchanged.'
+                return
+            }
+            Write-MyOutput 'ActiveSync protocol version block already exists.'
+        }
+        else {
+            New-SettingOverride -Name $Name -Component ActiveSync -Section $Section -Parameters $Parameters -Reason 'Block EAS protocol versions older than 16.1' -ErrorAction Stop | Out-Null
+            Write-MyOutput 'Created the organization-wide ActiveSync protocol version block.'
+        }
+        Get-ExchangeDiagnosticInfo -Process Microsoft.Exchange.Directory.TopologyService -Component VariantConfiguration -Argument Refresh -ErrorAction Stop | Out-Null
+        Restart-Service -Name W3SVC, WAS -Force -ErrorAction Stop
+    }
+
+    function Write-OlderVCRuntimes {
+        $Paths = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+        )
+        $Found = $false
+        foreach ($Path in $Paths) {
+            if (Test-Path $Path) {
+                foreach ($Package in @(Get-ItemProperty -Path (Join-Path $Path '*') -ErrorAction Stop | Where-Object {
+                            $_.DisplayName -match '^Microsoft Visual C\+\+ (2012|2013).*Redistributable'
+                        })) {
+                    $Found = $true
+                    Write-MyWarning ("Older runtime remains installed: {0} {1}. Remove only after checking other dependencies." -f $Package.DisplayName, $Package.DisplayVersion)
+                }
+            }
+        }
+        if (-not $Found) {
+            Write-MyOutput 'No Visual C++ 2012 or 2013 Redistributables detected.'
+        }
+    }
+
+    function Get-ObsoletePrerequisites {
+        $Paths = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+        )
+        $Registrations = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($Path in $Paths) {
+            if (-not (Test-Path -LiteralPath $Path -ErrorAction Stop)) {
+                continue
+            }
+            foreach ($Package in @(Get-ItemProperty -Path (Join-Path $Path '*') -ErrorAction Stop)) {
+                $Registrations.Add([pscustomobject]@{ Parent = $Path; Package = $Package })
+            }
+        }
+        $UcmaInstallers = @($Registrations | Where-Object {
+                $_.Package.PSChildName -eq 'UCMA4' -and
+                $_.Package.DisplayName -match '^Microsoft Unified Communications Managed API 4\.0,? (Core )?Runtime( 64-bit)?$'
+            })
+        if ($UcmaInstallers.Count -gt 1) {
+            throw 'Multiple UCMA4 installer registrations were found. Cannot safely remove UCMA automatically.'
+        }
+        $UcmaInstaller = if ($UcmaInstallers.Count -eq 1) { $UcmaInstallers[0] } else { $null }
+        foreach ($Registration in $Registrations) {
+            $Path = $Registration.Parent
+            $Package = $Registration.Package
+            $Name = [string]$Package.DisplayName
+            $Order = switch -Regex ($Name) {
+                '^Microsoft Unified Communications Managed API 4\.0,? (Core )?Runtime( 64-bit)?$' { 1; break }
+                '^Microsoft Lync Server 2013, Bootstrapper Prerequisites Installer Package$' { 2; break }
+                '^Microsoft Server Speech (Recognition Language\s*[-–]\s*TELE \(en-US\)|Text To Speech Voice \(en-US, Helen\))$' { 3; break }
+                '^Microsoft Server Speech Platform VXML Runtime \(x64\)$' { 4; break }
+                '^Microsoft Server Speech Platform Runtime \(x64\)$' { 5; break }
+                '^Microsoft Visual C\+\+ (2012|2013) Redistributable \(x64\)( - .+)?$' { 6; break }
+                default { 0 }
+            }
+            if (-not $Order) {
+                continue
+            }
+            $ProductCode = [guid]::Empty
+            if ($Package.Publisher -ne 'Microsoft Corporation') {
+                throw "Cannot safely identify cleanup package ${Name}: publisher is missing or is not Microsoft Corporation. Check its registration under $Path. No cleanup packages were removed."
+            }
+            if ($Order -eq 1 -and $Package.PSChildName -eq 'UCMA4') {
+                $ProgramFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+                $Executable = Join-Path $ProgramFiles 'Microsoft UCMA 4.0\Runtime\Uninstaller\Setup.exe'
+                if ($Package.UninstallString -notmatch '^\s*"([^"]+)"\s+/uninstall\s*$' -or
+                    [System.IO.Path]::GetFullPath($Matches[1]) -ine [System.IO.Path]::GetFullPath($Executable)) {
+                    throw 'UCMA 4.0 Runtime uninstaller registration does not match the expected executable. Remove it manually.'
+                }
+                if (-not (Test-Path -LiteralPath $Executable -PathType Leaf -ErrorAction Stop)) {
+                    throw 'UCMA 4.0 Runtime uninstaller was not found. Remove it manually.'
+                }
+                $File = Get-Item -LiteralPath $Executable -ErrorAction Stop
+                $Signature = Get-AuthenticodeSignature -LiteralPath $Executable -ErrorAction Stop
+                if ($File.VersionInfo.ProductName -ne 'Microsoft Lync Server 2013' -or
+                    $File.VersionInfo.OriginalFilename -ne 'Setup.exe' -or
+                    $Signature.Status -ne 'Valid' -or
+                    $Signature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') {
+                    throw 'UCMA 4.0 Runtime uninstaller could not be verified. Remove it manually.'
+                }
+                $RegistryPaths = @((Join-Path $Path 'UCMA4'))
+                foreach ($Root in $Paths) {
+                    foreach ($Code in @('{41D635FE-4F9D-47F7-8230-9B29D6D42D31}', '{ED98ABF5-B6BF-47ED-92AB-1CDCAB964447}', '{A41CBE7D-949C-41DD-9869-ABBD99D753DA}')) {
+                        $RegistryPaths += Join-Path $Root $Code
+                    }
+                }
+                [pscustomobject]@{
+                    Name          = $Name
+                    ProductCode   = $null
+                    RegistryPath  = Join-Path $Path 'UCMA4'
+                    RegistryPaths = $RegistryPaths
+                    Executable    = $Executable
+                    Order         = $Order
+                    UcmaInstaller = $true
+                }
+                continue
+            }
+            if ($Package.PSChildName -notmatch '^\{[0-9a-fA-F-]{36}\}$' -or
+                -not [guid]::TryParse($Package.PSChildName, [ref]$ProductCode) -or $ProductCode -eq [guid]::Empty) {
+                throw "Cannot safely identify cleanup package ${Name}: its registry key is not a valid MSI product code. Check its registration under $Path. No cleanup packages were removed."
+            }
+            $ProductCode = $ProductCode.ToString('B').ToUpperInvariant()
+            $RegistryPath = Join-Path $Path $ProductCode
+            if ($Order -eq 1 -and $UcmaInstaller -and
+                $ProductCode -in @('{41D635FE-4F9D-47F7-8230-9B29D6D42D31}', '{ED98ABF5-B6BF-47ED-92AB-1CDCAB964447}')) {
+                if ($Package.WindowsInstaller -ne 1) {
+                    throw "Cleanup package $Name is not registered as a Windows Installer product. Remove it manually."
+                }
+                continue
+            }
+            if ($Order -eq 1 -and $ProductCode -eq '{41D635FE-4F9D-47F7-8230-9B29D6D42D31}') {
+                throw 'UCMA 4.0 Runtime uninstaller registration is missing. Repair or remove UCMA manually.'
+            }
+            if ($Order -eq 6) {
+                $Executable = Join-Path (Join-Path (Join-Path $env:ProgramData 'Package Cache') $ProductCode) 'vcredist_x64.exe'
+                if (-not (Test-Path -LiteralPath $Executable -PathType Leaf -ErrorAction Stop)) {
+                    throw "Cached uninstaller for $Name was not found. Remove it manually."
+                }
+                $File = Get-Item -LiteralPath $Executable -ErrorAction Stop
+                $Signature = Get-AuthenticodeSignature -LiteralPath $Executable -ErrorAction Stop
+                if ($File.VersionInfo.ProductName -ne $Name -or $File.VersionInfo.OriginalFilename -ne 'vcredist_x64.exe' -or
+                    $Signature.Status -ne 'Valid' -or
+                    $Signature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') {
+                    throw "Cached uninstaller for $Name could not be verified. Remove it manually."
+                }
+            }
+            else {
+                if ($Package.WindowsInstaller -ne 1) {
+                    throw "Cleanup package $Name is not registered as a Windows Installer product. Remove it manually."
+                }
+                $Executable = Join-Path (Join-Path $env:SystemRoot 'System32') 'msiexec.exe'
+            }
+            [pscustomobject]@{
+                Name         = $Name
+                ProductCode  = $ProductCode
+                RegistryPath = $RegistryPath
+                Executable   = $Executable
+                Order        = $Order
+            }
+        }
+    }
+
+    function Remove-ObsoletePrerequisites {
+        if ($State['PendingCleanupPackages']) {
+            Confirm-ObsoletePrerequisiteRemoval
+            Save-State $State
+        }
+        $Packages = @(Get-ObsoletePrerequisites | Sort-Object Order)
+        if ($Packages.Count -eq 0) {
+            Write-MyOutput 'No obsolete Exchange prerequisites detected.'
+            return
+        }
+        foreach ($Package in $Packages) {
+            Write-MyOutput "Removing obsolete prerequisite: $($Package.Name)"
+            $Arguments = if ($Package.UcmaInstaller) {
+                @('/uninstall', '/quiet', '/norestart')
+            }
+            elseif ($Package.Order -eq 6) {
+                @('/uninstall', '/quiet', '/norestart')
+            }
+            else {
+                @('/x', $Package.ProductCode, '/quiet', '/norestart')
+            }
+            $Result = Invoke-Process (Split-Path $Package.Executable -Parent) (Split-Path $Package.Executable -Leaf) $Arguments
+            $RegistryPaths = if ($Package.UcmaInstaller) { $Package.RegistryPaths } else { @($Package.RegistryPath) }
+            if ($Result -eq 3010) {
+                $State['PendingCleanupPackages'] = @($State['PendingCleanupPackages'] | Where-Object { $_ }) + @($RegistryPaths)
+                Save-State $State
+                Write-MyOutput "Removal of $($Package.Name) requires a reboot."
+            }
+            elseif ($Result -ne 0) {
+                throw "Removal of $($Package.Name) failed with exit code $Result."
+            }
+            else {
+                foreach ($RegistryPath in $RegistryPaths) {
+                    if (Test-Path -LiteralPath $RegistryPath -ErrorAction Stop) {
+                        throw "Removal of $($Package.Name) did not remove its registration: $RegistryPath"
+                    }
+                }
+            }
+        }
+    }
+
+    function Confirm-ObsoletePrerequisiteRemoval {
+        foreach ($Path in @($State['PendingCleanupPackages'] | Where-Object { $_ })) {
+            if ($Path -notmatch '^HKLM:\\SOFTWARE\\(WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Uninstall\\(\{[0-9A-Fa-f-]{36}\}|UCMA4)$') {
+                throw 'Invalid pending prerequisite cleanup state.'
+            }
+            if (Test-Path -LiteralPath $Path -ErrorAction Stop) {
+                throw "Prerequisite removal is incomplete after reboot: $Path"
+            }
+        }
+        $null = $State.Remove('PendingCleanupPackages')
+    }
+
+    function Get-LatestExchangeSecurityUpdate ([version]$Version) {
+        if ($Version.Major -ne 15 -or $Version.Minor -ne 2) {
+            return
+        }
+        switch ($Version.Build) {
+            2956 {
+                return [pscustomobject]@{
+                    Name     = 'Exchange SE CU1 December 2026 SU'
+                    Version  = [version]'15.2.2956.6'
+                    FileName = 'ExchangeSubscriptionEdition-KB5133456-x64-en.exe'
+                    Url      = 'https://download.microsoft.com/download/a492c8c1-6950-40a7-a2cc-304d046611c8/ExchangeSubscriptionEdition-KB5133456-x64-en.exe'
+                    KB       = 'KB5133456'
+                }
+            }
+            2562 {
+                return [pscustomobject]@{
+                    Name     = 'Exchange SE RTM December 2026 SU'
+                    Version  = [version]'15.2.2562.58'
+                    FileName = 'ExchangeSubscriptionEdition-KB5133455-x64-en.exe'
+                    Url      = 'https://download.microsoft.com/download/14a7556c-526f-432a-aba1-6defc3f0b63f/ExchangeSubscriptionEdition-KB5133455-x64-en.exe'
+                    KB       = 'KB5133455'
+                }
+            }
+            1748 {
+                return [pscustomobject]@{
+                    Name     = 'Exchange 2019 CU15 SU12'
+                    Version  = [version]'15.2.1748.55'
+                    FileName = 'Exchange2019-KB5128896-x64-en.exe'
+                    Url      = $null
+                    KB       = 'KB5128896'
+                }
+            }
+            1544 {
+                return [pscustomobject]@{
+                    Name     = 'Exchange 2019 CU14 SU15'
+                    Version  = [version]'15.2.1544.50'
+                    FileName = 'Exchange2019-KB5128897-x64-en.exe'
+                    Url      = $null
+                    KB       = 'KB5128897'
+                }
+            }
+            1258 {
+                return [pscustomobject]@{
+                    Name     = 'Exchange 2019 CU13 SU7 V2'
+                    Version  = [version]'15.2.1258.39'
+                    FileName = 'Exchange2019-KB5049233-x64-en.exe'
+                    Url      = 'https://download.microsoft.com/download/4/e/5/4e5cbbcc-5894-457d-88c4-c0b2ff7f208f/Exchange2019-KB5049233-x64-en.exe'
+                    KB       = 'KB5049233'
+                }
+            }
+        }
+    }
+
+    function Expand-ExchangeSecurityUpdate ([string]$PackagePath, [string]$PatchPath) {
+        $Signature = Get-AuthenticodeSignature -LiteralPath $PackagePath -ErrorAction Stop
+        if ($Signature.Status -ne 'Valid' -or
+            $Signature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') {
+            throw "Exchange security update installer signature is not valid or not Microsoft-signed: $PackagePath"
+        }
+
+        $Assembly = [System.Reflection.Assembly]::ReflectionOnlyLoadFrom($PackagePath)
+        if ([System.IO.Path]::GetFullPath($Assembly.Location) -ine [System.IO.Path]::GetFullPath($PackagePath)) {
+            throw "A different Exchange security update installer is already loaded: $($Assembly.Location)"
+        }
+        $ResourceName = 'Microsoft.Exchange.SecurityPatch.ExeGenerator.Resources.ExchangeServer.msp'
+        $Resource = $Assembly.GetManifestResourceStream($ResourceName)
+        if (-not $Resource) {
+            throw "Exchange security update installer does not contain the expected patch: $PackagePath"
+        }
+        try {
+            $Patch = [System.IO.File]::Open($PatchPath, [System.IO.FileMode]::Truncate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                $Resource.CopyTo($Patch)
+            }
+            finally {
+                $Patch.Dispose()
+            }
+        }
+        finally {
+            $Resource.Dispose()
+        }
+
+        $Signature = Get-AuthenticodeSignature -LiteralPath $PatchPath -ErrorAction Stop
+        if ($Signature.Status -ne 'Valid' -or
+            $Signature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') {
+            throw "Extracted Exchange security update patch signature is not valid or not Microsoft-signed: $PatchPath"
+        }
+    }
+
+    function Install-LatestExchangeSecurityUpdate ([version]$Version) {
+        $Update = Get-LatestExchangeSecurityUpdate $Version
+        if (-not $Update) {
+            Write-MyWarning "No current security update is configured for Exchange build $Version."
+            return
+        }
+        if ($Version -ge $Update.Version) {
+            Write-MyOutput "$($Update.Name) or a later update is already installed."
+            return
+        }
+        $PackagePath = Join-Path $State['InstallPath'] $Update.FileName
+        if (-not (Test-Path $PackagePath -PathType Leaf)) {
+            if (-not $Update.Url) {
+                Write-MyWarning ("Latest security update for {0} ({1}) was not found in {2} and is not available from public sources." -f $Update.Name, $Update.KB, $State['InstallPath'])
+                return
+            }
+            Import-Module BITSTransfer -ErrorAction Stop
+            Write-MyOutput "Downloading $($Update.Name)."
+            Start-BitsTransfer -Source $Update.Url -Destination $PackagePath -ErrorAction Stop
+        }
+        $ExchangePath = (Get-ItemProperty -Path $EXCHANGEINSTALLKEY -Name MsiInstallPath -ErrorAction Stop).MsiInstallPath
+        $LogDirectory = Join-Path $ExchangePath 'Logging\Update\msi'
+        New-Item -Path $LogDirectory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        $LogPath = Join-Path $LogDirectory ('ExchangeUpdate_{0}_{1}.log' -f (Get-Date -Format 'yyyy-MM-dd-HHmmss'), [guid]::NewGuid())
+        $PatchName = 'ExchangeSecurityUpdate-{0}.msp' -f [guid]::NewGuid()
+        $PatchDirectory = [System.IO.Path]::GetTempPath()
+        $PatchPath = Join-Path $PatchDirectory $PatchName
+        $Patch = [System.IO.File]::Open($PatchPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        $Patch.Dispose()
+        try {
+            Write-MyOutput "Extracting $($Update.Name)."
+            Expand-ExchangeSecurityUpdate $PackagePath $PatchPath
+            $Result = Invoke-Process $PatchDirectory $PatchName @('/passive', '/norestart', '/l*vx', ('"{0}"' -f $LogPath))
+            if ($Result -notin @(0, 3010)) {
+                throw "$($Update.Name) installation failed with exit code $Result."
+            }
+        }
+        finally {
+            [System.IO.File]::Delete($PatchPath)
+        }
+        $State['PendingSecurityUpdateVersion'] = $Update.Version.ToString()
+        Write-MyOutput "$($Update.Name) installer completed. Its version will be verified after reboot."
+    }
+
     function Enable-CBC {
         # https://support.microsoft.com/en-us/topic/enable-support-for-aes256-cbc-encrypted-content-in-exchange-server-august-2023-su-add63652-ee17-4428-8928-ddc45339f99e
         Write-MyVerbose 'Enabling AES256-CBC mode of encryption support'
@@ -1941,36 +2533,8 @@ process {
             [switch]$DisableTLS11
         )
 
-        if ( $EnableTLS12) {
-
-            # configure the .NET Framework 4.x Schannel inheritance
-            Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319" -Name "SystemDefaultTlsVersions" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319" -Name "SchUseStrongCrypto" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SOFTWARE\Wow6432Node\Microsoft\.NETFramework\v4.0.30319" -Name "SystemDefaultTlsVersions" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SOFTWARE\Wow6432Node\Microsoft\.NETFramework\v4.0.30319" -Name "SchUseStrongCrypto" -Value 1 -Type DWord
-
-            # Enable TLS 1.2 for client and server connections
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.2" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" -Name "Client" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" -Name "Server" -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" -Name "DisabledByDefault" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" -Name "Enabled" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server" -Name "DisabledByDefault" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server" -Name "Enabled" -Value 1 -Type DWord
-        }
-        else {
-
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.2" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" -Name "Client" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" -Name "Server" -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" -Name "DisabledByDefault" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" -Name "Enabled" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server" -Name "DisabledByDefault" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server" -Name "Enabled" -Value 0 -Type DWord
-        }
-
-        if ( [System.Version]$FullOSVersion -ge [System.Version]$WS2022_PREFULL -and [System.Version]$SetupVersion -ge [System.Version]$EX2019SETUPEXE_CU15) {
-            if ( $EnableTLS13) {
+        if ($PSBoundParameters.ContainsKey('EnableTLS12')) {
+            if ( $EnableTLS12) {
 
                 # configure the .NET Framework 4.x Schannel inheritance
                 Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319" -Name "SystemDefaultTlsVersions" -Value 1 -Type DWord
@@ -1978,79 +2542,114 @@ process {
                 Set-ItemProperty -Path "HKLM:\SOFTWARE\Wow6432Node\Microsoft\.NETFramework\v4.0.30319" -Name "SystemDefaultTlsVersions" -Value 1 -Type DWord
                 Set-ItemProperty -Path "HKLM:\SOFTWARE\Wow6432Node\Microsoft\.NETFramework\v4.0.30319" -Name "SchUseStrongCrypto" -Value 1 -Type DWord
 
-                # Enable TLS 1.3 for client and server connections
-                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.3" -ErrorAction SilentlyContinue
-                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3" -Name "Client" -ErrorAction SilentlyContinue
-                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3" -Name "Server" -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client" -Name "DisabledByDefault" -Value 0 -Type DWord
-                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client" -Name "Enabled" -Value 1 -Type DWord
-                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Server" -Name "DisabledByDefault" -Value 0 -Type DWord
-                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Server" -Name "Enabled" -Value 1 -Type DWord
-
-                # Configure the TLS 1.3 cipher suites
-                Enable-TlsCipherSuite -Name TLS_AES_256_GCM_SHA384 -Position 0
-                Enable-TlsCipherSuite -Name TLS_AES_128_GCM_SHA256 -Position 1
+                # Enable TLS 1.2 for client and server connections
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.2" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" -Name "Client" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" -Name "Server" -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" -Name "DisabledByDefault" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" -Name "Enabled" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server" -Name "DisabledByDefault" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server" -Name "Enabled" -Value 1 -Type DWord
             }
             else {
 
-                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.3" -ErrorAction SilentlyContinue
-                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3" -Name "Client" -ErrorAction SilentlyContinue
-                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3" -Name "Server" -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client" -Name "DisabledByDefault" -Value 1 -Type DWord
-                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client" -Name "Enabled" -Value 0 -Type DWord
-                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Server" -Name "DisabledByDefault" -Value 1 -Type DWord
-                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Server" -Name "Enabled" -Value 0 -Type DWord
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.2" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" -Name "Client" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" -Name "Server" -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" -Name "DisabledByDefault" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" -Name "Enabled" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server" -Name "DisabledByDefault" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server" -Name "Enabled" -Value 0 -Type DWord
+            }
 
-                Disable-TlsCipherSuite -Name TLS_AES_256_GCM_SHA384 -ErrorAction SilentlyContinue
-                Disable-TlsCipherSuite -Name TLS_AES_128_GCM_SHA256 -ErrorAction SilentlyContinue
+        }
+        if ($PSBoundParameters.ContainsKey('EnableTLS13')) {
+            if ( [System.Version]$FullOSVersion -ge [System.Version]$WS2022_PREFULL -and [System.Version]$State['ExSetupVersion'] -ge [System.Version]$EX2019SETUPEXE_CU15) {
+                if ( $EnableTLS13) {
+
+                    # configure the .NET Framework 4.x Schannel inheritance
+                    Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319" -Name "SystemDefaultTlsVersions" -Value 1 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319" -Name "SchUseStrongCrypto" -Value 1 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SOFTWARE\Wow6432Node\Microsoft\.NETFramework\v4.0.30319" -Name "SystemDefaultTlsVersions" -Value 1 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SOFTWARE\Wow6432Node\Microsoft\.NETFramework\v4.0.30319" -Name "SchUseStrongCrypto" -Value 1 -Type DWord
+
+                    # Enable TLS 1.3 for client and server connections
+                    New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.3" -ErrorAction SilentlyContinue
+                    New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3" -Name "Client" -ErrorAction SilentlyContinue
+                    New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3" -Name "Server" -ErrorAction SilentlyContinue
+                    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client" -Name "DisabledByDefault" -Value 0 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client" -Name "Enabled" -Value 1 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Server" -Name "DisabledByDefault" -Value 0 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Server" -Name "Enabled" -Value 1 -Type DWord
+
+                    # Configure the TLS 1.3 cipher suites
+                    Enable-TlsCipherSuite -Name TLS_AES_256_GCM_SHA384 -Position 0
+                    Enable-TlsCipherSuite -Name TLS_AES_128_GCM_SHA256 -Position 1
+                }
+                else {
+
+                    New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.3" -ErrorAction SilentlyContinue
+                    New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3" -Name "Client" -ErrorAction SilentlyContinue
+                    New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3" -Name "Server" -ErrorAction SilentlyContinue
+                    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client" -Name "DisabledByDefault" -Value 1 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client" -Name "Enabled" -Value 0 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Server" -Name "DisabledByDefault" -Value 1 -Type DWord
+                    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Server" -Name "Enabled" -Value 0 -Type DWord
+
+                    Disable-TlsCipherSuite -Name TLS_AES_256_GCM_SHA384 -ErrorAction SilentlyContinue
+                    Disable-TlsCipherSuite -Name TLS_AES_128_GCM_SHA256 -ErrorAction SilentlyContinue
+                }
+            }
+            else {
+                Write-MyWarning 'TLS13 configuration not supported for this OS or Exchange version'
+            }
+
+        }
+        if ($PSBoundParameters.ContainsKey('DisableTLS10')) {
+            if ( $DisableTLS10) {
+                Write-MyVerbose 'Disabling TLS 1.0'
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.0" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0" -Name "Client" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0" -Name "Server" -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client" -Name "DisabledByDefault" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client" -Name "Enabled" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server" -Name "DisabledByDefault" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server" -Name "Enabled" -Value 0 -Type DWord
+            }
+            else {
+                Write-MyVerbose 'Enabling TLS 1.0'
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.0" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0" -Name "Client" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0" -Name "Server" -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client" -Name "DisabledByDefault" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client" -Name "Enabled" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server" -Name "DisabledByDefault" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server" -Name "Enabled" -Value 1 -Type DWord
+            }
+
+        }
+        if ($PSBoundParameters.ContainsKey('DisableTLS11')) {
+            if ( $DisableTLS11) {
+                Write-MyVerbose 'Disabling TLS 1.1'
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.1" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" -Name "Client" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" -Name "Server" -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client" -Name "DisabledByDefault" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client" -Name "Enabled" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server" -Name "DisabledByDefault" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server" -Name "Enabled" -Value 0 -Type DWord
+            }
+            else {
+                Write-MyVerbose 'Enabling TLS 1.1'
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.1" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" -Name "Client" -ErrorAction SilentlyContinue
+                New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" -Name "Server" -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client" -Name "DisabledByDefault" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client" -Name "Enabled" -Value 1 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server" -Name "DisabledByDefault" -Value 0 -Type DWord
+                Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server" -Name "Enabled" -Value 1 -Type DWord
             }
         }
-        else {
-            Write-MyWarning 'TLS13 configuration not supported for this OS or Exchange version'
-        }
-
-        if ( $DisableTLS10) {
-            Write-MyVerbose 'Disabling TLS 1.0'
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.0" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0" -Name "Client" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0" -Name "Server" -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client" -Name "DisabledByDefault" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client" -Name "Enabled" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server" -Name "DisabledByDefault" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server" -Name "Enabled" -Value 0 -Type DWord
-        }
-        else {
-            Write-MyVerbose 'Enabling TLS 1.0'
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.0" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0" -Name "Client" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0" -Name "Server" -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client" -Name "DisabledByDefault" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Client" -Name "Enabled" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server" -Name "DisabledByDefault" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server" -Name "Enabled" -Value 1 -Type DWord
-        }
-
-        if ( $DisableTLS11) {
-            Write-MyVerbose 'Disabling TLS 1.1'
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.1" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" -Name "Client" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" -Name "Server" -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client" -Name "DisabledByDefault" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client" -Name "Enabled" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server" -Name "DisabledByDefault" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server" -Name "Enabled" -Value 0 -Type DWord
-        }
-        else {
-            Write-MyVerbose 'Enabling TLS 1.1'
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols" -Name "TLS 1.1" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" -Name "Client" -ErrorAction SilentlyContinue
-            New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" -Name "Server" -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client" -Name "DisabledByDefault" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Client" -Name "Enabled" -Value 1 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server" -Name "DisabledByDefault" -Value 0 -Type DWord
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server" -Name "Enabled" -Value 1 -Type DWord
-        }
-
     }
 
     function Disable-CredentialGuard {
@@ -2116,87 +2715,179 @@ process {
     }
 
     function Enable-WindowsDefenderExclusions {
+        # Based on https://github.com/microsoft/CSS-Exchange/blob/main/Shared/Get-ExchAVExclusions.ps1
+        if (-not (Get-Command -Name Add-MpPreference -ErrorAction SilentlyContinue)) {
+            Write-MyVerbose 'Windows Defender not installed'
+            return
+        }
+        if (-not (Get-Command -Name Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+            throw 'Cannot determine Windows Defender status; Get-MpComputerStatus is unavailable.'
+        }
+        $DefenderStatus = Get-MpComputerStatus -ErrorAction Stop
+        if ($null -eq $DefenderStatus) {
+            throw 'Cannot determine Windows Defender status.'
+        }
+        if (-not $DefenderStatus.AntivirusEnabled) {
+            Write-MyWarning 'Windows Defender is disabled. Exclusions will apply when it is enabled.'
+        }
+        elseif (-not $DefenderStatus.RealTimeProtectionEnabled) {
+            Write-MyWarning 'Windows Defender real-time protection is disabled. Exclusions will apply when it is enabled.'
+        }
 
-        if ( Get-Command -Name Add-MpPreference -ErrorAction SilentlyContinue) {
-            $SystemRoot = "$Env:SystemRoot"
-            $SystemDrive = "$Env:SystemDrive"
+        $Setup = Get-ItemProperty -Path $EXCHANGEINSTALLKEY -ErrorAction Stop
+        $InstallFolder = $Setup.MsiInstallPath
+        if ([string]::IsNullOrWhiteSpace($InstallFolder) -or -not (Test-Path -LiteralPath $InstallFolder -PathType Container)) {
+            throw 'Cannot find the installed Exchange directory for Windows Defender exclusions.'
+        }
+        if ($Setup.MsiProductMajor -ne 15 -or $Setup.MsiProductMinor -ne 2) {
+            throw 'Windows Defender exclusions require Exchange 2019 or Exchange SE.'
+        }
 
-            Write-MyOutput 'Configuring Windows Defender folder exclusions'
-            if ( $State['TargetPath']) {
-                $InstallFolder = $State['TargetPath']
-            }
-            else {
-                # TargetPath not specified, using default location
-                $InstallFolder = 'C:\Program Files\Microsoft\Exchange Server\V15'
-            }
+        Write-MyVerbose 'WindowsDefender: Discovering local Exchange roles (Get-ExchangeServer)'
+        $Server = Get-ExchangeServer -Identity $env:COMPUTERNAME -ErrorAction Stop
+        if ($null -eq $Server) {
+            throw 'Cannot determine the local Exchange server roles for Windows Defender exclusions.'
+        }
+        $Locations = New-Object 'System.Collections.Generic.List[string]'
+        $Processes = New-Object 'System.Collections.Generic.List[string]'
+        $Extensions = New-Object 'System.Collections.Generic.List[string]'
 
-            $Locations = @(
-                "$SystemRoot|Cluster",
-                "$InstallFolder|ClientAccess\OAB,FIP-FS,GroupMetrics,Logging,Mailbox",
-                "$InstallFolder\TransportRoles\Data|IpFilter,Queue,SenderReputation,Temp",
-                "$InstallFolder\TransportRoles|Logs,Pickup,Replay",
-                "$InstallFolder\UnifiedMessaging|Grammars,Prompts,Temp,VoiceMail",
-                "$InstallFolder|Working\OleConverter",
-                "$SystemDrive\InetPub\Temp|IIS Temporary Compressed Files",
-                "$SystemDrive|Temp\OICE_*"
-            )
-
-            foreach ( $Location in $Locations) {
-                $Location
-                $Parts = $Location -split '\|'
-                $Items = $Parts[1] -split ','
-                foreach ( $Item in $Items) {
-                    $ExcludeLocation = Join-Path -Path $Parts[0] -ChildPath $Item
-                    Write-MyVerbose "WindowsDefender: Excluding location $ExcludeLocation"
-                    try {
-                        Add-MpPreference -ExclusionPath $ExcludeLocation -ErrorAction SilentlyContinue
+        function Add-ConfiguredExclusionPaths($Settings, [string[]]$Properties) {
+            foreach ($Entry in @($Settings | Select-Object -Property $Properties)) {
+                foreach ($Property in $Entry.PSObject.Properties) {
+                    $Value = $Property.Value
+                    $Path = if ($Value -is [string]) { $Value } else { $Value.PathName }
+                    if (-not [string]::IsNullOrWhiteSpace($Path)) {
+                        $Locations.Add([Environment]::ExpandEnvironmentVariables($Path))
                     }
-                    catch {
-                        Write-MyWarning $_.Exception.Message
-                    }
-                }
-            }
-
-            Write-MyOutput 'Configuring Windows Defender exclusions: NodeRunner process'
-            $Processes = @(
-                "$InstallFolder\Bin|ComplianceAuditService.exe,Microsoft.Exchange.Directory.TopologyService.exe,Microsoft.Exchange.EdgeSyncSvc.exe,Microsoft.Exchange.Notifications.Broker.exe,Microsoft.Exchange.ProtectedServiceHost.exe,Microsoft.Exchange.RPCClientAccess.Service.exe,Microsoft.Exchange.Search.Service.exe,Microsoft.Exchange.Store.Service.exe,Microsoft.Exchange.Store.Worker.exe,MSExchangeCompliance.exe,MSExchangeDagMgmt.exe,MSExchangeDelivery.exe,MSExchangeFrontendTransport.exe,MSExchangeMailboxAssistants.exe,MSExchangeMailboxReplication.exe,MSExchangeRepl.exe,MSExchangeSubmission.exe,MSExchangeThrottling.exe,OleConverter.exe,UmService.exe,UmWorkerProcess.exe,wsbexchange.exe,EdgeTransport.exe,Microsoft.Exchange.AntispamUpdateSvc.exe,Microsoft.Exchange.Diagnostics.Service.exe,Microsoft.Exchange.Servicehost.exe,MSExchangeHMHost.exe,MSExchangeHMWorker.exe,MSExchangeTransport.exe,MSExchangeTransportLogSearch.exe",
-                "$InstallFolder\FIP-FS\Bin|fms.exe,ScanEngineTest.exe,ScanningProcess.exe,UpdateService.exe",
-                "$InstallFolder|Bin\Search\Ceres|HostController\HostControllerService.exe,Runtime\1.0\Noderunner.exe,ParserServer\ParserServer.exe",
-                "$InstallFolder|FrontEnd\PopImap|Microsoft.Exchange.Imap4.exe,Microsoft.Exchange.Pop3.exe",
-                "$InstallFolder|ClientAccess\PopImap\Microsoft.Exchange.Imap4service.exe,Microsoft.Exchange.Pop3service.exe",
-                "$InstallFolder|FrontEnd\CallRouter|Microsoft.Exchange.UM.CallRouter.exe",
-                "$InstallFolder|TransportRoles\agents\Hygiene\Microsoft.Exchange.ContentFilter.Wrapper.exe"
-            )
-
-            foreach ( $Process in $Processes) {
-                $Parts = $Process -split '\|'
-                $Items = $Parts[1] -split ','
-                foreach ( $Item in $Items) {
-                    $ExcludeProcess = Join-Path -Path $Parts[0] -ChildPath $Item
-                    Write-MyVerbose "WindowsDefender: Excluding process $ExcludeProcess"
-                    try {
-                        Add-MpPreference -ExclusionProcess $ExcludeProcess -ErrorAction SilentlyContinue
-                    }
-                    catch {
-                        Write-MyWarning $_.Exception.Message
-                    }
-                }
-            }
-
-            $Extensions = 'dsc', 'txt', 'cfg', 'grxml', 'lzx', 'config', 'chk', 'edb', 'jfm', 'jrs', 'log', 'que'
-            foreach ( $Extension in $Extensions) {
-                $ExcludeExtension = '.{0}' -f $Extension
-                Write-MyVerbose "WindowsDefender: Excluding extension $ExcludeExtension"
-                try {
-                    Add-MpPreference -ExclusionExtension $ExcludeExtension -ErrorAction SilentlyContinue
-                }
-                catch {
-                    Write-MyWarning $_.Exception.Message
                 }
             }
         }
-        else {
-            Write-MyVerbose 'Windows Defender not installed'
+
+        if ($Server.IsMailboxServer) {
+            Write-MyVerbose 'WindowsDefender: Discovering DAG membership (Get-DatabaseAvailabilityGroup)'
+            foreach ($Dag in @(Get-DatabaseAvailabilityGroup -ErrorAction Stop | Where-Object { $_.Servers.Name -contains $env:COMPUTERNAME })) {
+                $Locations.Add((Join-Path $env:SystemRoot 'Cluster'))
+                Write-MyWarning ("Add the DAG witness directory {0} to antivirus exclusions on {1}." -f $Dag.WitnessDirectory.PathName, $Dag.WitnessServer.Fqdn)
+            }
+            foreach ($Path in @('ClientAccess\OAB', 'FIP-FS', 'GroupMetrics', 'Logging')) {
+                $Locations.Add((Join-Path $InstallFolder $Path))
+            }
+            Write-MyVerbose 'WindowsDefender: Discovering Mailbox server paths (Get-MailboxServer)'
+            Add-ConfiguredExclusionPaths (Get-MailboxServer -Identity $env:COMPUTERNAME -ErrorAction Stop) @(
+                'CalendarRepairLogPath', 'LogPathForManagedFolders', 'DataPath', 'MigrationLogFilePath',
+                'TransportSyncLogFilePath', 'TransportSyncMailboxHealthLogFilePath'
+            )
+            Write-MyVerbose 'WindowsDefender: Discovering database paths (Get-MailboxDatabase)'
+            foreach ($Database in @(Get-MailboxDatabase -Server $env:COMPUTERNAME -ErrorAction Stop)) {
+                $Locations.Add((Split-Path -Path ([string]$Database.EdbFilePath) -Parent))
+                Add-ConfiguredExclusionPaths $Database @('TemporaryDataFolderPath', 'LogFolderPath')
+            }
+            Write-MyVerbose 'WindowsDefender: Discovering Mailbox transport paths (Get-MailboxTransportService)'
+            Add-ConfiguredExclusionPaths (Get-MailboxTransportService -Identity $env:COMPUTERNAME -ErrorAction Stop) @(
+                'ConnectivityLogPath', 'ReceiveProtocolLogPath', 'SendProtocolLogPath', 'MailboxSubmissionAgentLogPath',
+                'MailboxDeliveryAgentLogPath', 'DnsLogPath', 'RoutingTableLogPath', 'SyncDeliveryLogPath',
+                'MailboxDeliveryHttpDeliveryLogPath', 'MailboxDeliveryThrottlingLogPath', 'AgentGrayExceptionLogPath', 'PipelineTracingPath'
+            )
+            $Locations.Add((Join-Path $env:SystemRoot 'Temp\OICE_????????-????-????-????-????????????'))
+            $Locations.Add((Join-Path $env:SystemRoot 'Temp\OICE_????????-????-????-????-????????????.?'))
+            foreach ($Path in @(
+                    'Bin\ComplianceAuditService.exe', 'Bin\Microsoft.Exchange.Directory.TopologyService.exe',
+                    'Bin\Microsoft.Exchange.EdgeSyncSvc.exe', 'Bin\Microsoft.Exchange.Notifications.Broker.exe',
+                    'Bin\Microsoft.Exchange.RPCClientAccess.Service.exe', 'Bin\Microsoft.Exchange.Search.Service.exe',
+                    'Bin\Microsoft.Exchange.Store.Service.exe', 'Bin\Microsoft.Exchange.Store.Worker.exe',
+                    'Bin\MSExchangeCompliance.exe', 'Bin\MSExchangeDagMgmt.exe', 'Bin\MSExchangeDelivery.exe',
+                    'Bin\MSExchangeFrontendTransport.exe', 'Bin\MSExchangeMailboxAssistants.exe', 'Bin\MSExchangeMailboxReplication.exe',
+                    'Bin\MSExchangeRepl.exe', 'Bin\MSExchangeSubmission.exe', 'Bin\MSExchangeThrottling.exe', 'Bin\OleConverter.exe',
+                    'Bin\wsbexchange.exe', 'FIP-FS\Bin\fms.exe', 'FIP-FS\Bin\ScanEngineTest.exe',
+                    'FIP-FS\Bin\ScanningProcess.exe', 'FIP-FS\Bin\UpdateService.exe',
+                    'Bin\Search\Ceres\HostController\HostControllerService.exe', 'Bin\Search\Ceres\Runtime\1.0\Noderunner.exe',
+                    'Bin\Search\Ceres\ParserServer\ParserServer.exe', 'FrontEnd\PopImap\Microsoft.Exchange.Imap4.exe',
+                    'FrontEnd\PopImap\Microsoft.Exchange.Pop3.exe', 'ClientAccess\PopImap\Microsoft.Exchange.Imap4service.exe',
+                    'ClientAccess\PopImap\Microsoft.Exchange.Pop3service.exe'
+                )) {
+                $Processes.Add((Join-Path $InstallFolder $Path))
+            }
+            $Processes.Add((Join-Path $env:SystemRoot 'System32\inetsrv\inetinfo.exe'))
+            $Processes.Add((Join-Path $env:SystemRoot 'System32\inetsrv\w3wp.exe'))
+            foreach ($Extension in @('dsc', 'txt', 'lzx')) {
+                $Extensions.Add($Extension)
+            }
+        }
+        if ($Server.IsClientAccessServer) {
+            Write-MyVerbose 'WindowsDefender: Discovering frontend transport paths (Get-FrontEndTransportService)'
+            Add-ConfiguredExclusionPaths (Get-FrontEndTransportService -Identity $env:COMPUTERNAME -ErrorAction Stop) @(
+                'ConnectivityLogPath', 'ReceiveProtocolLogPath', 'SendProtocolLogPath', 'AgentLogPath', 'DnsLogPath',
+                'ResourceLogPath', 'AttributionLogPath', 'RoutingTableLogPath', 'ProxyDestinationsLogPath', 'TopInboundIpSourcesLogPath'
+            )
+            $Locations.Add((Join-Path $env:SystemDrive 'inetpub\temp\IIS Temporary Compressed Files'))
+            Write-MyVerbose 'WindowsDefender: Discovering POP log paths (Get-PopSettings)'
+            Add-ConfiguredExclusionPaths (Get-PopSettings -Server $env:COMPUTERNAME -ErrorAction Stop) @('LogFileLocation')
+            Write-MyVerbose 'WindowsDefender: Discovering IMAP log paths (Get-ImapSettings)'
+            Add-ConfiguredExclusionPaths (Get-ImapSettings -Server $env:COMPUTERNAME -ErrorAction Stop) @('LogFileLocation')
+        }
+        if ($Server.IsEdgeServer) {
+            foreach ($Path in @('TransportRoles\Data\Adam', 'TransportRoles\Data\IpFilter')) {
+                $Locations.Add((Join-Path $InstallFolder $Path))
+            }
+            $Processes.Add((Join-Path $env:SystemRoot 'System32\Dsamain.exe'))
+            $Processes.Add((Join-Path $InstallFolder 'Bin\Microsoft.Exchange.EdgeCredentialSvc.exe'))
+        }
+        if ($Server.IsEdgeServer -or $Server.IsHubTransportServer) {
+            foreach ($Path in @(
+                    'TransportRoles\Data\Queue', 'TransportRoles\Data\SenderReputation',
+                    'TransportRoles\Data\Temp', 'TransportRoles\Logs', 'Working\OleConverter'
+                )) {
+                $Locations.Add((Join-Path $InstallFolder $Path))
+            }
+            Write-MyVerbose 'WindowsDefender: Discovering transport paths (Get-TransportService)'
+            Add-ConfiguredExclusionPaths (Get-TransportService -Identity $env:COMPUTERNAME -ErrorAction Stop) @(
+                'ConnectivityLogPath', 'MessageTrackingLogPath', 'IrmLogPath', 'ActiveUserStatisticsLogPath', 'ServerStatisticsLogPath',
+                'ReceiveProtocolLogPath', 'RoutingTableLogPath', 'SendProtocolLogPath', 'QueueLogPath', 'LatencyLogPath',
+                'GeneralLogPath', 'WlmLogPath', 'AgentLogPath', 'FlowControlLogPath', 'ProcessingSchedulerLogPath', 'ResourceLogPath',
+                'DnsLogPath', 'JournalLogPath', 'TransportMaintenanceLogPath', 'RequestBrokerLogPath', 'StorageRESTLogPath',
+                'AgentGrayExceptionLogPath', 'TransportHttpLogPath', 'PipelineTracingPath', 'PickupDirectoryPath', 'ReplayDirectoryPath',
+                'RootDropDirectoryPath'
+            )
+            [xml]$TransportConfig = Get-Content -LiteralPath (Join-Path $InstallFolder 'Bin\EdgeTransport.exe.config') -Raw -ErrorAction Stop
+            foreach ($Name in @('QueueDatabasePath', 'QueueDatabaseLoggingPath')) {
+                $QueuePath = @($TransportConfig.configuration.appSettings.add | Where-Object { $_.key -eq $Name })
+                if ($QueuePath.Count -ne 1 -or [string]::IsNullOrWhiteSpace($QueuePath[0].value)) {
+                    throw "Cannot determine $Name from EdgeTransport.exe.config."
+                }
+                $Locations.Add([Environment]::ExpandEnvironmentVariables($QueuePath[0].value))
+            }
+        }
+        if ($Server.IsEdgeServer -or $Server.IsMailboxServer) {
+            foreach ($Path in @(
+                    'Bin\EdgeTransport.exe', 'Bin\Microsoft.Exchange.AntispamUpdateSvc.exe',
+                    'TransportRoles\agents\Hygiene\Microsoft.Exchange.ContentFilter.Wrapper.exe',
+                    'Bin\Microsoft.Exchange.Diagnostics.Service.exe', 'Bin\Microsoft.Exchange.ProtectedServiceHost.exe',
+                    'Bin\Microsoft.Exchange.Servicehost.exe', 'Bin\MSExchangeHMHost.exe', 'Bin\MSExchangeHMWorker.exe',
+                    'Bin\MSExchangeTransport.exe', 'Bin\MSExchangeTransportLogSearch.exe'
+                )) {
+                $Processes.Add((Join-Path $InstallFolder $Path))
+            }
+            foreach ($Extension in @('config', 'chk', 'edb', 'jfm', 'jrs', 'jsl', 'log', 'que')) {
+                $Extensions.Add($Extension)
+            }
+        }
+
+        Write-MyOutput 'Configuring Windows Defender folder exclusions'
+        foreach ($Location in @($Locations | Sort-Object -Unique)) {
+            Write-MyVerbose "WindowsDefender: Excluding location $Location"
+            Add-MpPreference -ExclusionPath $Location -ErrorAction Stop
+        }
+        Write-MyOutput 'Configuring Windows Defender extension exclusions'
+        foreach ($Extension in $Extensions) {
+            Write-MyVerbose "WindowsDefender: Excluding extension $Extension"
+            Add-MpPreference -ExclusionExtension $Extension -ErrorAction Stop
+        }
+        Write-MyOutput 'Configuring Windows Defender process exclusions'
+        foreach ($Process in $Processes) {
+            Write-MyVerbose "WindowsDefender: Excluding process $Process"
+            Add-MpPreference -ExclusionPath $Process -ErrorAction Stop
+            Add-MpPreference -ExclusionProcess $Process -ErrorAction Stop
         }
     }
 
@@ -2311,46 +3002,25 @@ process {
         $Global:BackgroundJobs += $Job
 
         Write-MyOutput ('Started background job to disable MSExchangeAutodiscoverAppPool (Job ID: {0})' -f $Job.Id)
-        return $Job
     }
 
     function Enable-MSExchangeAutodiscoverAppPool {
         try {
             Import-Module WebAdministration -ErrorAction Stop
-        }
-        catch {
-            Write-MyError "Failed to import WebAdministration module: $_"
-            return $false
-        }
-        try {
-            Get-PSDrive -Name 'IIS' -ErrorAction Stop
-        }
-        catch {
-            Write-MyError "WebAdministration module imported, but IIS PS drive not available: $_"
-            return $false
-        }
-
-        if (Get-WebAppPoolState -Name 'MSExchangeAutodiscoverAppPool' -ErrorAction SilentlyContinue) {
-
-            Write-Host 'Starting and enabling startup of MSExchangeAutodiscoverAppPool'
-            try {
+            Get-PSDrive -Name 'IIS' -ErrorAction Stop | Out-Null
+            $PoolState = Get-WebAppPoolState -Name 'MSExchangeAutodiscoverAppPool' -ErrorAction Stop
+            if (-not $PoolState) {
+                throw 'App pool not found'
+            }
+            Write-MyOutput 'Starting and enabling startup of MSExchangeAutodiscoverAppPool'
+            if ($PoolState.Value -ne 'Started') {
                 Start-WebAppPool -Name 'MSExchangeAutodiscoverAppPool' -ErrorAction Stop
             }
-            catch {
-                Write-MyError ('Failed to start app pool: {0}' -f $Error[0].ExceptionMessage)
-            }
-            try {
-                Set-ItemProperty "IIS:\AppPools\MSExchangeAutodiscoverAppPool" -Name "autoStart" -Value $true -ErrorAction Stop
-                Set-ItemProperty "IIS:\AppPools\MSExchangeAutodiscoverAppPool" -Name "startMode" -Value "OnDemand" -ErrorAction Stop
-            }
-            catch {
-                Write-MyError ('Failed to update app pool properties: {0}' -f $Error[0].ExceptionMessage)
-            }
-            return $true
+            Set-ItemProperty "IIS:\AppPools\MSExchangeAutodiscoverAppPool" -Name "autoStart" -Value $true -ErrorAction Stop
+            Set-ItemProperty "IIS:\AppPools\MSExchangeAutodiscoverAppPool" -Name "startMode" -Value "OnDemand" -ErrorAction Stop
         }
-        else {
-            Write-MyVerbose ('MSExchangeAutodiscoverAppPool not found')
-            return $false
+        catch {
+            Write-MyWarning "Could not enable MSExchangeAutodiscoverAppPool: $_"
         }
     }
 
@@ -2382,494 +3052,648 @@ process {
 
     $ScriptFullName = $MyInvocation.MyCommand.Path
     $ScriptName = $ScriptFullName.Split("\")[-1]
-    $ParameterString = $PSBoundParameters.getEnumerator() -join " "
-    $OSVersion = (Get-CimInstance -ClassName Win32_OperatingSystem).Version
-    $MajorOSVersion = [string]('{0}.{1}' -f $OSVersion.Split('.')[0], $OSVersion.Split('.')[1])
-    $MinorOSVersion = [string]($OSVersion.Split('.')[2])
-    $FullOSVersion = ('{0}.{1}' -f $MajorOSVersion, $MinorOSVersion)
-
-    if ($PSVersionTable.PSVersion.Major -ge 7) {
-        Write-Error ('Exchange Server with PowerShell 7.x is not supported - you are using PowerShell {0}' -f $PSVersionTable.PSVersion)
-        exit $ERR_UNSUPPORTEDPSVERSION
+    $ProductKeySpecified = $PSBoundParameters.ContainsKey('ProductKey')
+    if ($ProductKeySpecified -and
+        $ProductKey -notmatch '\A[A-Za-z0-9]{4}(-[A-Za-z0-9]{4}){4}\z') {
+        throw 'ProductKey must contain five groups of four alphanumeric characters.'
     }
-
+    $ParameterString = ($PSBoundParameters.GetEnumerator() | ForEach-Object {
+            if ($_.Key -eq 'ProductKey') { '[ProductKey, <redacted>]' } else { $_ }
+        }) -join ' '
+    $ParameterSetName = $PsCmdlet.ParameterSetName
+    $PhaseSpecified = $PSBoundParameters.ContainsKey('Phase')
+    $VerboseSpecified = $PSBoundParameters.ContainsKey('Verbose')
+    $SpecifiedTlsOptions = @{}
+    foreach ($Option in @('EnableTLS12', 'EnableTLS13', 'DisableTLS10', 'DisableTLS11')) {
+        if ($PSBoundParameters.ContainsKey($Option)) {
+            $SpecifiedTlsOptions[$Option] = [bool]$PSBoundParameters[$Option]
+        }
+    }
     $State = @{}
-    $StateFile = "$InstallPath\$($env:computerName)_$($ScriptName)_state.json"
-    $State = Restore-State
 
-    $BackgroundJobs = @()
-
-    Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action {
-        Stop-BackgroundJobs
-    } | Out-Null
-    trap {
-        Write-MyWarning 'Script termination detected, cleaning up background jobs...'
-        Stop-BackgroundJobs
-        break
-    }
-
-    Write-Output "Script $ScriptFullName v$ScriptVersion called using $ParameterString"
-    Write-Verbose "Using parameterSet $($PsCmdlet.ParameterSetName)"
-    Write-Output ('Running on OS build {0}' -f $FullOSVersion)
-
-    if (! $State.Count) {
-        # No state, initialize settings from parameters
-        if ( $($PsCmdlet.ParameterSetName) -eq "AutoPilot") {
-            Write-Error "Running in AutoPilot mode but no state file present"
-            exit $ERR_AUTOPILOTNOSTATEFILE
+    . {
+        if ($PSVersionTable.PSVersion.Major -ge 7) {
+            Write-Error ('Exchange Server with PowerShell 7.x is not supported - you are using PowerShell {0}' -f $PSVersionTable.PSVersion)
+            exit $ERR_UNSUPPORTEDPSVERSION
         }
 
-        $State["InstallMailbox"] = $True
-        $State["InstallEdge"] = $InstallEdge
-        $State["InstallMDBDBPath"] = $MDBDBPath
-        $State["InstallMDBLogPath"] = $MDBLogPath
-        $State["InstallMDBName"] = $MDBName
-        $State["InstallPhase"] = 0
-        $State["OrganizationName"] = $Organization
-        $State["AdminAccount"] = $Credentials.UserName
-        $State["AdminPassword"] = $Credentials.Password
-        if ( Get-DiskImage -ImagePath $SourcePath -ErrorAction SilentlyContinue) {
-            $State['SourceImage'] = $SourcePath
-            $State["SourcePath"] = Resolve-SourcePath -SourceImage $SourcePath
+        $State = @{}
+        $StateFile = "$InstallPath\$($env:computerName)_$($ScriptName)_state.json"
+        $State = Restore-State
+        if ($State.ContainsKey('Verbose') -and -not $VerboseSpecified) {
+            $VerbosePreference = [System.Management.Automation.ActionPreference]$State['Verbose']
         }
-        else {
-            if ( $State['SourceImage']) {
-                $State["SourcePath"] = Resolve-SourcePath -SourceImage $State['SourceImage']
+        if ($State.Count) {
+             $State['Verbose'] = $VerbosePreference.ToString()
+        }
+        $PolicyChanged = $false
+        $RestartPrepared = $false
+        $AutoLogonTouched = [bool]$State['AutoLogonPending']
+        try {
+            if ($State['AutoLogonPending']) {
+                Disable-AutoLogon
+                $AutoLogonTouched = $false
+                $State['AutoLogonPending'] = $false
+                Save-State $State
+            }
+            $SecurityUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            if ($State['PolicyChangePending']) {
+                if ($State['PolicyUserSid'] -ne $SecurityUserSid) {
+                    throw 'File security settings need restoration. Resume using the account that ran the previous phase.'
+                }
+                Enable-OpenFileSecurityWarning
+                $State['PolicyChangePending'] = $false
+                Save-State $State
+            }
+
+            $OSVersion = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).Version
+            $MajorOSVersion = [string]('{0}.{1}' -f $OSVersion.Split('.')[0], $OSVersion.Split('.')[1])
+            $MinorOSVersion = [string]($OSVersion.Split('.')[2])
+            $FullOSVersion = ('{0}.{1}' -f $MajorOSVersion, $MinorOSVersion)
+
+            $BackgroundJobs = @()
+
+            Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action {
+                Stop-BackgroundJobs
+            } | Out-Null
+            trap {
+                if ($_.Exception.Message -like '*Could not find any available Global Catalog*') {
+                    Write-MyWarning ("Phase {0} stopped because Exchange cannot locate a usable Global Catalog. A successful remote PowerShell connection does not confirm directory availability. Check Exchange AD Topology, AD DNS/site configuration, GC reachability (TCP 3268) and Application log Event 2080. Keep the state file and resume phase {0} after resolving directory availability. The original Exchange error follows." -f $State['InstallPhase'])
+                }
+                Write-MyWarning 'Script termination detected, cleaning up background jobs...'
+                Stop-BackgroundJobs
+                break
+            }
+
+            Write-Output "Script $ScriptFullName v$ScriptVersion called using $ParameterString"
+            Write-Verbose "Using parameterSet $ParameterSetName"
+            Write-Output ('Running on OS build {0}' -f $FullOSVersion)
+
+            if (! $State.Count) {
+                # No state, initialize settings from parameters
+                if ( $ParameterSetName -eq "AutoPilot") {
+                    Write-Error "Running in AutoPilot mode but no state file present"
+                    exit $ERR_AUTOPILOTNOSTATEFILE
+                }
+
+                $State['StateVersion'] = $STATE_VERSION
+                $State["InstallMailbox"] = $True
+                $State["InstallEdge"] = $InstallEdge
+                $State["InstallMDBDBPath"] = $MDBDBPath
+                $State["InstallMDBLogPath"] = $MDBLogPath
+                $State["InstallMDBName"] = $MDBName
+                $State["InstallPhase"] = 0
+                $State["OrganizationName"] = $Organization
+                $State["AdminAccount"] = $Credentials.UserName
+                $State["AdminPassword"] = $Credentials.Password
+                if ( Get-DiskImage -ImagePath $SourcePath -ErrorAction SilentlyContinue) {
+                    $State['SourceImage'] = $SourcePath
+                    $State["SourcePath"] = Resolve-SourcePath -SourceImage $SourcePath
+                }
+                else {
+                    if ( $State['SourceImage']) {
+                        $State["SourcePath"] = Resolve-SourcePath -SourceImage $State['SourceImage']
+                    }
+                    else {
+                        $State['SourceImage'] = $null
+                        $State["SourcePath"] = $SourcePath
+                    }
+                }
+                $State["SetupVersion"] = ( Get-DetectedFileVersion "$($State["SourcePath"])\setup.exe")
+                $State["TargetPath"] = $TargetPath
+                $State["AutoPilot"] = $AutoPilot
+                $State["IncludeFixes"] = $IncludeFixes
+                $State['ProductKey'] = if ($ProductKeySpecified) {
+                    ConvertTo-SecureString $ProductKey -AsPlainText -Force
+                }
+                else {
+                    $null
+                }
+                $State["Cleanup"] = $Cleanup
+                $State["NoSetup"] = $NoSetup
+                $State["NoNet481"] = $NoNet481
+                $State["Recover"] = $Recover
+                $State["Upgrade"] = $false
+                $State["Install481"] = $False
+                $State["VCRedist2012"] = $False
+                $State["VCRedist2013"] = $False
+                $State["DisableSSL3"] = $DisableSSL3
+                $State["DisableRC4"] = $DisableRC4
+                $State["EnableECC"] = $EnableECC
+                $State["EnableCBC"] = -not $NoCBC
+                $State["NoEASBlock"] = $NoEASBlock
+                foreach ($Option in @('EnableTLS12', 'EnableTLS13', 'DisableTLS10', 'DisableTLS11')) {
+                    $State[$Option] = if ($SpecifiedTlsOptions.ContainsKey($Option)) { $SpecifiedTlsOptions[$Option] } else { $null }
+                }
+                $State["EnableAMSI"] = $EnableAMSI
+                $State["DisableInsecureRenegotiation"] = $DisableInsecureRenegotiation
+                $State["DisableWeakCiphers"] = $DisableWeakCiphers
+                $State["DisableWeakHashAlgorithms"] = $DisableWeakHashAlgorithms
+                $State["DisableNonForwardSecretKeyExchange"] = $DisableNonForwardSecretKeyExchange
+                $State["DisableCredentialGuard"] = $DisableCredentialGuard
+                $State["DoNotEnableEP"] = $DoNotEnableEP
+                $State["DoNotEnableEP_FEEWS"] = $DoNotEnableEP_FEEWS
+                $State["SkipRolesCheck"] = $SkipRolesCheck
+                $State["SCP"] = $SCP
+                $State["DiagnosticData"] = $DiagnosticData
+                $State["Lock"] = $Lock
+                $State["EdgeDNSSuffix"] = $EdgeDNSSuffix
+                $State["InstallPath"] = $InstallPath
+                $State["TranscriptFile"] = "$($State["InstallPath"])\$($env:computerName)_$($ScriptName)_$(Get-Date -Format "yyyyMMddHHmmss").log"
+
+                # Store Server Manager state
+                $State['DoNotOpenServerManagerAtLogon'] = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -ErrorAction SilentlyContinue).DoNotOpenServerManagerAtLogon
+
+                $State["Verbose"] = $VerbosePreference.ToString()
+
             }
             else {
-                $State['SourceImage'] = $null
-                $State["SourcePath"] = $SourcePath
+                # Run from saved parameters
+                if ( $State['SourceImage']) {
+                    # Mount ISO image, and set SourcePath to actual mounted location to anticipate drive letter changes
+                    $State["SourcePath"] = Resolve-SourcePath -SourceImage $State['SourceImage']
+                }
             }
-        }
-        $State["SetupVersion"] = ( Get-DetectedFileVersion "$($State["SourcePath"])\setup.exe")
-        $State["TargetPath"] = $TargetPath
-        $State["AutoPilot"] = $AutoPilot
-        $State["IncludeFixes"] = $IncludeFixes
-        $State["NoSetup"] = $NoSetup
-        $State["Recover"] = $Recover
-        $State["Upgrade"] = $false
-        $State["Install481"] = $False
-        $State["VCRedist2012"] = $False
-        $State["VCRedist2013"] = $False
-        $State["DisableSSL3"] = $DisableSSL3
-        $State["DisableRC4"] = $DisableRC4
-        $State["EnableECC"] = $EnableECC
-        $State["EnableCBC"] = -not $NoCBC
-        $State["EnableTLS12"] = $EnableTLS12
-        $State["EnableTLS13"] = $EnableTLS13
-        $State["EnableAMSI"] = $EnableAMSI
-        $State["DisableTLS10"] = $DisableTLS10
-        $State["DisableTLS11"] = $DisableTLS11
-        $State["DisableInsecureRenegotiation"] = $DisableInsecureRenegotiation
-        $State["DisableWeakCiphers"] = $DisableWeakCiphers
-        $State["DisableWeakHashAlgorithms"] = $DisableWeakHashAlgorithms
-        $State["DisableNonForwardSecretKeyExchange"] = $DisableNonForwardSecretKeyExchange
-        $State["DisableCredentialGuard"] = $DisableCredentialGuard
-        $State["DoNotEnableEP"] = $DoNotEnableEP
-        $State["DoNotEnableEP_FEEWS"] = $DoNotEnableEP_FEEWS
-        $State["SkipRolesCheck"] = $SkipRolesCheck
-        $State["SCP"] = $SCP
-        $State["DiagnosticData"] = $DiagnosticData
-        $State["Lock"] = $Lock
-        $State["EdgeDNSSuffix"] = $EdgeDNSSuffix
-        $State["InstallPath"] = $InstallPath
-        $State["TranscriptFile"] = "$($State["InstallPath"])\$($env:computerName)_$($ScriptName)_$(Get-Date -Format "yyyyMMddHHmmss").log"
 
-        # Store Server Manager state
-        $State['DoNotOpenServerManagerAtLogon'] = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -ErrorAction SilentlyContinue).DoNotOpenServerManagerAtLogon
+            if ( $State["Lock"] ) {
+                Invoke-LockScreen
+            }
 
-        $State["Verbose"] = $VerbosePreference
+            if ( $State.containsKey("LastSuccessfulPhase")) {
+                Write-MyVerbose "Continuing from last successful phase $($State["InstallPhase"])"
+                $State["InstallPhase"] = $State["LastSuccessfulPhase"]
+            }
+            if ( $PhaseSpecified) {
+                Write-MyVerbose "Phase manually set to $Phase"
+                $State["InstallPhase"] = $Phase
+            }
+            else {
+                $State["InstallPhase"]++
+            }
 
-    }
-    else {
-        # Run from saved parameters
-        if ( $State['SourceImage']) {
-            # Mount ISO image, and set SourcePath to actual mounted location to anticipate drive letter changes
-            $State["SourcePath"] = Resolve-SourcePath -SourceImage $State['SourceImage']
-        }
-    }
+            # When skipping setup, limit no. of steps
+            if ( $State["NoSetup"]) {
+                $MAX_PHASE = 3
+            }
+            else {
+                $MAX_PHASE = 6
+            }
 
-    if ( $State["Lock"] ) {
-        Invoke-LockScreen
-    }
+            if ( $AutoPilot -and $State["InstallPhase"] -gt 1) {
+                # Wait a little before proceeding
+                Write-MyOutput "Will continue unattended installation of Exchange in $COUNTDOWN_TIMER seconds .."
+                Start-Sleep -Seconds $COUNTDOWN_TIMER
+            }
 
-    if ( $State.containsKey("LastSuccessfulPhase")) {
-        Write-MyVerbose "Continuing from last successful phase $($State["InstallPhase"])"
-        $State["InstallPhase"] = $State["LastSuccessfulPhase"]
-    }
-    if ( $PSBoundParameters.ContainsKey('Phase')) {
-        Write-MyVerbose "Phase manually set to $Phase"
-        $State["InstallPhase"] = $Phase
-    }
-    else {
-        $State["InstallPhase"]++
-    }
+            Test-Preflight
+            if ($State['ProductKey'] -and
+                (-not $State['Upgrade'] -or [version]$State['ExSetupVersion'] -lt [version]$EXSESETUPEXE_CU1)) {
+                throw 'ProductKey is only supported when upgrading to Exchange SE CU1 or later.'
+            }
 
-    # (Re)activate verbose setting (so settings becomes effective after reboot)
-    if ( $State["Verbose"].Value) {
-        $VerbosePreference = $State["Verbose"].Value.ToString()
-    }
+            Write-MyVerbose "Logging to $($State["TranscriptFile"])"
+            Write-MyOutput ('***************************')
+            Write-MyOutput ('Starting Install-Exchange15')
+            Write-MyOutput ('***************************')
+            Write-MyOutput ('Time zone      : {0}' -f $([System.TimeZoneInfo]::Local.DisplayName))
+            Write-MyOutput ('OS version     : {0}' -f $([System.Environment]::OSVersion.VersionString))
+            Write-MyOutput ('Script version : {0}' -f $ScriptVersion)
+            Write-MyOutput ('Logged on as   : {0}' -f $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name))
 
-    # When skipping setup, limit no. of steps
-    if ( $State["NoSetup"]) {
-        $MAX_PHASE = 3
-    }
-    else {
-        $MAX_PHASE = 6
-    }
+            $Snapshots = @($State['FileSecurityPolicySnapshots'] | Where-Object { $null -ne $_ })
+            $Snapshot = @($Snapshots | Where-Object { $_.UserSid -eq $SecurityUserSid }) | Select-Object -First 1
+            if (-not $Snapshot) {
+                $Settings = @(Get-OpenFileSecurityWarningState)
+                if ($Snapshots.Count) {
+                    $Settings = @($Settings | Where-Object { $_.Path -like 'HKCU:*' }) +
+                    @($Snapshots[0].Settings | Where-Object { $_.Path -like 'HKLM:*' })
+                }
+                $Snapshot = [PSCustomObject]@{ UserSid = $SecurityUserSid; Settings = $Settings }
+                $State['FileSecurityPolicySnapshots'] = @($Snapshots) + @($Snapshot)
+            }
+            $State['FileSecurityPolicy'] = @($Snapshot.Settings)
+            $State['PolicyUserSid'] = $SecurityUserSid
+            $State['PolicyChangePending'] = $true
+            if (-not $State.ContainsKey('LastSuccessfulPhase')) {
+                $State['LastSuccessfulPhase'] = [Math]::Max(0, $State['InstallPhase'] - 1)
+            }
+            Save-State $State
+            # Get rid of the security dialog when spawning exe's etc.
+            $PolicyChanged = $true
+            Disable-OpenFileSecurityWarning
 
-    if ( $AutoPilot -and $State["InstallPhase"] -gt 1) {
-        # Wait a little before proceeding
-        Write-MyOutput "Will continue unattended installation of Exchange in $COUNTDOWN_TIMER seconds .."
-        Start-Sleep -Seconds $COUNTDOWN_TIMER
-    }
+            Write-MyOutput "Checking for pending reboot .."
+            if ( Test-RebootPending ) {
+                $State["InstallPhase"]--
+                if ( $State["AutoPilot"]) {
+                    Write-MyWarning "Reboot pending, will reboot system and rerun phase"
+                }
+                else {
+                    Write-MyError "Reboot pending, please reboot system and restart script (parameters will be saved)"
+                }
+            }
+            else {
 
-    Test-Preflight
+                Write-MyVerbose "Current phase is $($State["InstallPhase"]) of $MAX_PHASE"
 
-    Write-MyVerbose "Logging to $($State["TranscriptFile"])"
-    Write-MyOutput ('***************************')
-    Write-MyOutput ('Starting Install-Exchange15')
-    Write-MyOutput ('***************************')
-    Write-MyOutput ('Time zone      : {0}' -f $([System.TimeZoneInfo]::Local.DisplayName))
-    Write-MyOutput ('OS version     : {0}' -f $([System.Environment]::OSVersion.VersionString))
-    Write-MyOutput ('Script version : {0}' -f $ScriptVersion)
-    Write-MyOutput ('Logged on as   : {0}' -f $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name))
+                Write-MyVerbose 'Disabling Server Manager at logon'
+                New-ItemProperty -Path 'HKCU:\Software\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue
 
-    # Get rid of the security dialog when spawning exe's etc.
-    Disable-OpenFileSecurityWarning
+                switch ($State["InstallPhase"]) {
+                    1 {
 
-    # Always disable autologon allowing you to "fix" things and reboot intermediately
-    Disable-AutoLogon
+                        if ( [System.Version]$FullOSVersion -ge [System.Version]$WS2019_PREFULL) {
 
-    Write-MyOutput "Checking for pending reboot .."
-    if ( Test-RebootPending ) {
-        $State["InstallPhase"]--
-        if ( $State["AutoPilot"]) {
-            Write-MyWarning "Reboot pending, will reboot system and rerun phase"
-        }
-        else {
-            Write-MyError "Reboot pending, please reboot system and restart script (parameters will be saved)"
-        }
-    }
-    else {
+                            Write-MyOutput ('Exchange setup version {0} detected' -f $State['SetupVersion'])
+                            Write-MyOutput ('Operating System version {0} detected' -f $FullOSVersion)
 
-        Write-MyVerbose "Current phase is $($State["InstallPhase"]) of $MAX_PHASE"
+                            if ( $State["NoNet481"]) {
+                                Write-MyOutput "NoNet481 specified, will not install .NET Framework 4.8.1"
+                                $State["Install481"] = $False
+                            }
+                            else {
+                                if ([System.Version]$FullOSVersion -lt [System.Version]$WS2022_PREFULL ) {
+                                    Write-MyOutput "Will install .NET Framework 4.8 as default for this OS"
+                                    $State["Install481"] = $False
+                                }
+                                else {
+                                    Write-MyOutput "Will install .NET Framework 4.8.1 as default for this OS"
+                                    $State["Install481"] = $True
+                                }
+                            }
 
-        Write-MyVerbose 'Disabling Server Manager at logon'
-        New-ItemProperty -Path 'HKCU:\Software\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue
+                            if ([version]$State['ExSetupVersion'] -lt [version]$EXSESETUPEXE_CU1) {
+                                $State["VCRedist2012"] = $True
+                                $State["VCRedist2013"] = $True
+                            }
 
-        switch ($State["InstallPhase"]) {
-            1 {
-
-                if ( [System.Version]$FullOSVersion -ge [System.Version]$WS2016_MAJOR) {
-
-                    Write-MyOutput ('Exchange setup version {0} detected' -f $State['SetupVersion'])
-                    Write-MyOutput ('Operating System version {0} detected' -f $FullOSVersion)
-
-                    if ( $State["NoNet481"]) {
-                        Write-MyOutput "NoNet481 specified, will not install .NET Framework 4.8.1"
-                        $State["Install481"] = $False
-                    }
-                    else {
-                        if ([System.Version]$FullOSVersion -lt [System.Version]$WS2022_PREFULL ) {
-                            Write-MyOutput "Will install .NET Framework 4.8 as default for this OS"
-                            $State["Install481"] = $False
                         }
                         else {
-                            Write-MyOutput "Will install .NET Framework 4.8.1 as default for this OS"
-                            $State["Install481"] = $True
+                            Write-MyError ('Operating System version {0} not supported' -f $FullOSVersion)
+                            exit $ERR_UNEXPECTEDOS
+                        }
+                        Write-MyOutput "Installing Operating System prerequisites"
+                        Install-WindowsFeatures $MajorOSVersion
+                    }
+
+                    2 {
+                        Write-MyOutput "Installing BITS module"
+                        Import-Module BITSTransfer
+
+                        foreach ($FeatureName in @($State['PendingWindowsFeatures'])) {
+                            if ($FeatureName -and -not (Get-WindowsFeature -Name $FeatureName -ErrorAction Stop).Installed) {
+                                Write-MyError "Feature $FeatureName is not installed after reboot"
+                                exit $ERR_PROBLEMADDINGFEATURE
+                            }
+                        }
+                        $State['PendingWindowsFeatures'] = @()
+
+                        # Check .NET FrameWork 4.8.1 needs to be installed
+                        if ( $State["Install481"]) {
+
+                            Remove-NETFrameworkInstallBlock '4.8.1' '-' '481'
+                            if ( (Get-NETVersion) -lt $NETVERSION_481) {
+                                Install-MyPackage "" "Microsoft .NET Framework 4.8.1" "NDP481-x86-x64-AllOS-ENU.exe" "https://download.microsoft.com/download/4/b/2/cd00d4ed-ebdd-49ee-8a33-eabc3d1030e3/NDP481-x86-x64-AllOS-ENU.exe" ("/q", "/norestart")
+                                $State['PendingDotNetMinimum'] = $NETVERSION_481
+                            }
+                            else {
+                                Write-MyOutput ".NET Framework 4.8.1 or later detected"
+                            }
+                        }
+                        else {
+                            if ((Get-NETVersion) -lt $NETVERSION_48) {
+                                Install-MyPackage "" "Microsoft .NET Framework 4.8" "NDP48-x86-x64-AllOS-ENU.exe" "https://go.microsoft.com/fwlink/?linkid=2088631" ("/q", "/norestart")
+                                $State['PendingDotNetMinimum'] = $NETVERSION_48
+                            }
+                            else {
+                                Write-MyOutput ".NET Framework 4.8 or later detected"
+                            }
+                            Set-NETFrameworkInstallBlock '4.8.1' '-' '481'
+                        }
+
+                        # Check if need to install VC++ Runtimes
+                        if ([version]$State['ExSetupVersion'] -ge [version]$EXSESETUPEXE_CU1) {
+                            if (-not (Get-VCRuntime -version '14.0')) {
+                                $FileName = 'vc_redist.x64.exe'
+                                $PackagePath = Join-Path $State['InstallPath'] $FileName
+                                if (-not (Test-Path $PackagePath -PathType Leaf)) {
+                                    try {
+                                        Start-BitsTransfer -Source 'https://aka.ms/vc14/vc_redist.x64.exe' -Destination $PackagePath -ErrorAction Stop
+                                    }
+                                    catch {
+                                        Write-MyError "Cannot obtain Visual C++ v14 Redistributable: $_"
+                                        exit $ERR_PROBLEMPACKAGEDL
+                                    }
+                                }
+                                $Result = Invoke-Process $State['InstallPath'] $FileName @('/install', '/quiet', '/norestart')
+                                if ($Result -notin @(0, 3010, 1638) -or -not (Get-VCRuntime -version '14.0')) {
+                                    Write-MyError "Visual C++ v14 Redistributable installation failed (exit code $Result)."
+                                    exit $ERR_PROBLEMPACKAGESETUP
+                                }
+                            }
+                        }
+                        elseif ( ($State['InstallEdge'])) {
+                            if ( -not (Get-VCRuntime -version '11.0') -and $State["VCRedist2012"] ) {
+                                Install-MyPackage "" "Visual C++ 2012 Redistributable" "vcredist_x64_2012.exe" "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe" ("/install", "/quiet", "/norestart")
+                            }
+                        }
+
+                        if ( [version]$State['ExSetupVersion'] -lt [version]$EXSESETUPEXE_CU1 -and -not (Get-VCRuntime -version '12.0') -and $State["VCRedist2013"] ) {
+                            Install-MyPackage "" "Visual C++ 2013 Redistributable" "vcredist_x64_2013.exe" "https://download.visualstudio.microsoft.com/download/pr/10912041/cee5d6bca2ddbcd039da727bf4acb48a/vcredist_x64.exe" ("/install", "/quiet", "/norestart")
+                        }
+
+                        # URL Rewrite module
+                        if ( !($State['InstallEdge'])) {
+                            Install-MyPackage "{9BCA2118-F753-4A1E-BCF3-5A820729965C}" "URL Rewrite Module 2.1" "rewrite_amd64_en-US.msi" "https://download.microsoft.com/download/1/2/8/128E2E22-C1B9-44A4-BE2A-5859ED1D4592/rewrite_amd64_en-US.msi" ("/quiet", "/norestart")
+                        }
+
+                    }
+
+                    3 {
+                        if ($State['PendingDotNetMinimum']) {
+                            if ((Get-NETVersion) -lt $State['PendingDotNetMinimum']) {
+                                Write-MyError '.NET Framework prerequisite is not installed after reboot'
+                                exit $ERR_PROBLEMPACKAGESETUP
+                            }
+                            $null = $State.Remove('PendingDotNetMinimum')
+                        }
+                        if ( !($State['InstallEdge'])) {
+                            Write-MyOutput "Installing Exchange prerequisites (continued)"
+                            if ([version]$State['ExSetupVersion'] -ge [version]$EXSESETUPEXE_CU1) {
+                                Write-MyOutput 'UCMA is not required for Exchange SE CU1.'
+                            }
+                            elseif ( [System.Version]$FullOSVersion -ge [System.Version]$WS2019_PREFULL -and (Test-ServerCore) ) {
+                                Install-MyPackage "{41D635FE-4F9D-47F7-8230-9B29D6D42D31}" "Unified Communications Managed API 4.0 Runtime (Core)" "Setup.exe" (Join-Path -Path $State['SourcePath'] -ChildPath 'UcmaRedist\Setup.exe') ("/passive", "/norestart") -NoDownload
+                            }
+                            else {
+                                Install-MyPackage "{41D635FE-4F9D-47F7-8230-9B29D6D42D31}" "Unified Communications Managed API 4.0 Runtime" "UcmaRuntimeSetup.exe" "https://download.microsoft.com/download/2/C/4/2C47A5C1-A1F3-4843-B9FE-84C0032C61EC/UcmaRuntimeSetup.exe" ("/passive", "/norestart")
+                            }
+                        }
+                        else {
+                            Write-MyOutput 'Setting Primary DNS Suffix'
+                            Set-EdgeDNSSuffix -DNSSuffix $State['EdgeDNSSuffix']
+                        }
+                        if ($State["OrganizationName"]) {
+                            Write-MyOutput "Preparing Active Directory"
+                            Initialize-Exchange
                         }
                     }
 
-                    Write-MyOutput "Will install Visual C++ 2012 Runtime"
-                    $State["VCRedist2012"] = $True
+                    4 {
+                        Write-MyOutput "Installing Exchange"
 
-                    Write-MyOutput "Will install Visual C++ 2013 Runtime"
-                    $State["VCRedist2013"] = $True
-
-                }
-                else {
-                    Write-MyError ('Operating System version {0} not supported' -f $FullOSVersion)
-                    exit $ERR_UNEXPECTEDOS
-                }
-                Write-MyOutput "Installing Operating System prerequisites"
-                Install-WindowsFeatures $MajorOSVersion
-            }
-
-            2 {
-                Write-MyOutput "Installing BITS module"
-                Import-Module BITSTransfer
-
-                # Check .NET FrameWork 4.8.1 needs to be installed
-                if ( $State["Install481"]) {
-
-                    Remove-NETFrameworkInstallBlock '4.8.1' '-' '481'
-                    if ( (Get-NETVersion) -lt $NETVERSION_481) {
-                        Install-MyPackage "-" "Microsoft .NET Framework 4.8.1" "NDP481-x86-x64-AllOS-ENU.exe" "https://download.microsoft.com/download/4/b/2/cd00d4ed-ebdd-49ee-8a33-eabc3d1030e3/NDP481-x86-x64-AllOS-ENU.exe" ("/q", "/norestart")
-                    }
-                    else {
-                        Write-MyOutput ".NET Framework 4.8.1 or later detected"
-                    }
-                }
-                else {
-                    Write-MyOutput ('Keeping current .NET Framework ({0})' -f (Get-NETVersion))
-                    Set-NETFrameworkInstallBlock '4.8.1' '-' '481'
-                }
-
-                # OS specific hotfixes
-
-                if ( [System.Version]$FullOSVersion -ge [System.Version]$WS2016_MAJOR -and [System.Version]$FullOSVersion -lt [System.Version]$WS2019_PREFULL) {
-                    # WS2016
-                    Install-MyPackage "KB3206632" "Cumulative Update for Windows Server 2016 for x64-based Systems" "windows10.0-kb3206632-x64_b2e20b7e1aa65288007de21e88cd21c3ffb05110.msu" "http://download.windowsupdate.com/d/msdownload/update/software/secu/2016/12/windows10.0-kb3206632-x64_b2e20b7e1aa65288007de21e88cd21c3ffb05110.msu" ("/quiet", "/norestart")
-                }
-
-                # Check if need to install VC++ Runtimes
-                if ( ($State['InstallEdge'])) {
-                    if ( -not (Get-VCRuntime -version '11.0') -and $State["VCRedist2012"] ) {
-                        Install-MyPackage "" "Visual C++ 2012 Redistributable" "vcredist_x64_2012.exe" "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe" ("/install", "/quiet", "/norestart")
-                    }
-                }
-
-                if ( -not (Get-VCRuntime -version '12.0') -and $State["VCRedist2013"] ) {
-                    Install-MyPackage "" "Visual C++ 2013 Redistributable" "vcredist_x64_2013.exe" "https://download.visualstudio.microsoft.com/download/pr/10912041/cee5d6bca2ddbcd039da727bf4acb48a/vcredist_x64.exe" ("/install", "/quiet", "/norestart")
-                }
-
-                # URL Rewrite module
-                if ( !($State['InstallEdge'])) {
-                    Install-MyPackage "{9BCA2118-F753-4A1E-BCF3-5A820729965C}" "URL Rewrite Module 2.1" "rewrite_amd64_en-US.msi" "https://download.microsoft.com/download/1/2/8/128E2E22-C1B9-44A4-BE2A-5859ED1D4592/rewrite_amd64_en-US.msi" ("/quiet", "/norestart")
-                }
-
-            }
-
-            3 {
-                if ( !($State['InstallEdge'])) {
-                    Write-MyOutput "Installing Exchange prerequisites (continued)"
-                    if ( [System.Version]$FullOSVersion -ge [System.Version]$WS2019_PREFULL -and (Test-ServerCore) ) {
-                        Install-MyPackage "{41D635FE-4F9D-47F7-8230-9B29D6D42D31}" "Unified Communications Managed API 4.0 Runtime (Core)" "Setup.exe" (Join-Path -Path $State['SourcePath'] -ChildPath 'UcmaRedist\Setup.exe') ("/passive", "/norestart") -NoDownload
-                    }
-                    else {
-                        Install-MyPackage "{41D635FE-4F9D-47F7-8230-9B29D6D42D31}" "Unified Communications Managed API 4.0 Runtime" "UcmaRuntimeSetup.exe" "https://download.microsoft.com/download/2/C/4/2C47A5C1-A1F3-4843-B9FE-84C0032C61EC/UcmaRuntimeSetup.exe" ("/passive", "/norestart")
-                    }
-                }
-                else {
-                    Write-MyOutput 'Setting Primary DNS Suffix'
-                    Set-EdgeDNSSuffix -DNSSuffix $State['EdgeDNSSuffix']
-                }
-                if ($State["OrganizationName"]) {
-                    Write-MyOutput "Preparing Active Directory"
-                    Initialize-Exchange
-                }
-            }
-
-            4 {
-                Write-MyOutput "Installing Exchange"
-
-                switch ( $State["SCP"]) {
-                    '' {
-                        # Do nothing
-                    }
-                    '-' {
-                        Clear-AutodiscoverServiceConnectionPoint $ENV:COMPUTERNAME -Wait
-                    }
-                    default {
-                        Set-AutodiscoverServiceConnectionPoint $ENV:COMPUTERNAME $State['SCP'] -Wait
-                    }
-                }
-
-                if (!$State['InstallEdge']) {
-                    Import-Module WebAdministration
-                    if (Get-PSDrive -Name 'IIS' -ErrorAction SilentlyContinue) {
-                        Write-MyOutput "Starting background job to watch for and disable MSExchangeAutodiscoverAppPool"
-                        Start-DisableMSExchangeAutodiscoverAppPoolJob
-                    }
-                    else {
-                        Write-MyWarning "IIS PSDrive not available, skipping background job to disable MSExchangeAutodiscoverAppPool"
-                    }
-                }
-
-                Install-Exchange15_
-
-                # Cleanup any background jobs
-                Stop-BackgroundJobs
-
-                if ( Get-Service MSExchangeTransport -ErrorAction SilentlyContinue) {
-                    Write-MyOutput "Configuring MSExchangeTransport startup to Manual"
-                    Set-Service MSExchangeTransport -StartupType Manual
-                }
-                if ( Get-Service MSExchangeFrontEndTransport -ErrorAction SilentlyContinue) {
-                    Write-MyOutput "Configuring MSExchangeFrontEndTransport startup to Manual"
-                    Set-Service MSExchangeFrontEndTransport -StartupType Manual
-                }
-            }
-
-            5 {
-                Write-MyOutput "Post-configuring"
-
-                Enable-WindowsDefenderExclusions
-                Enable-HighPerformancePowerPlan
-                Disable-NICPowerManagement
-                Set-Pagefile
-                Set-TCPSettings
-                if ( $State["DisableSSL3"]) {
-                    Disable-SSL3
-                }
-                if ( $State["DisableRC4"]) {
-                    Disable-RC4
-                }
-
-                Set-TLSSettings -EnableTLS12:$State["EnableTLS12"] -EnableTLS13:$State["EnableTLS13"] -DisableTLS10:$State["DisableTLS10"] -DisableTLS11:$State["DisableTLS11"]
-
-                if ( $State["DisableInsecureRenegotiation"]) {
-                    Disable-InsecureRenegotiation
-                }
-                if ( $State["DisableWeakCiphers"]) {
-                    Disable-WeakCiphers
-                }
-                if ( $State["DisableWeakHashAlgorithms"]) {
-                    Disable-WeakHashAlgorithms
-                }
-                if ( $State["DisableNonForwardSecretKeyExchange"]) {
-                    Disable-NonForwardSecretKeyExchange
-                }
-                if ( $State["DisableCredentialGuard"]) {
-                    Disable-CredentialGuard
-                }
-
-                Import-ExchangeModule
-
-                If( !$State["InstallEdge"]) {
-    
-                    if ( $State["EnableECC"]) {
-                        Enable-ECC
-                    }
-                
-                    if ( $State["EnableCBC"]) {
-                        Enable-CBC
-                    }
-
-                    if ( $State["EnableAMSI"]) {
-                        Enable-AMSI
-                    }
-                }
-
-                if ( $State["InstallMailbox"] ) {
-                    # Insert your own Mailbox Server code here
-                }
-                if ( $State["InstallEdge"]) {
-                    # Insert your own Edge Server code here
-                }
-                # Insert your own generic customizations here
-
-                if ( $State["IncludeFixes"]) {
-                    Write-MyOutput "Installing additional recommended hotfixes and security updates for Exchange"
-
-                    $ImagePathVersion = Get-DetectedFileVersion ( (Get-CimInstance -ClassName Win32_Service -Filter 'Name="MSExchangeServiceHost"').PathName.Trim('"') )
-                    Write-MyVerbose ('Installed Exchange MSExchangeIS version {0}' -f $ImagePathVersion)
-
-                    switch ( $State['ExSetupVersion']) {
-                        $EX2019SETUPEXE_CU14 {
-                            Install-MyPackage 'KB5049233' 'Security Update For Exchange Server 2019 CU14 SU3 V2' 'Exchange2019-KB5049233-x64-en.exe' 'https://download.microsoft.com/download/8/0/b/80b356e4-f7b1-4e11-9586-d3132a7a2fc3/Exchange2019-KB5049233-x64-en.exe' ('/passive')
+                        switch ( $State["SCP"]) {
+                            '' {
+                                # Do nothing
+                            }
+                            '-' {
+                                Clear-AutodiscoverServiceConnectionPoint $ENV:COMPUTERNAME -Wait
+                            }
+                            default {
+                                Set-AutodiscoverServiceConnectionPoint $ENV:COMPUTERNAME $State['SCP'] -Wait
+                            }
                         }
-                        $EX2019SETUPEXE_CU13 {
-                            Install-MyPackage 'KB5049233' 'Security Update For Exchange Server 2019 CU13 SU7 V2' 'Exchange2019-KB5049233-x64-en.exe' 'https://download.microsoft.com/download/4/e/5/4e5cbbcc-5894-457d-88c4-c0b2ff7f208f/Exchange2019-KB5049233-x64-en.exe' ('/passive')
-                        }
-                        $EX2016SETUPEXE_CU23 {
-                            Install-MyPackage 'KB5049233' 'Security Update For Exchange Server 2016 CU23 SU14 V2' 'Exchange2016-KB5049233-x64-en.exe' 'https://download.microsoft.com/download/0/9/9/0998c26c-8eb6-403a-b97a-ae44c4db5e20/Exchange2016-KB5049233-x64-en.exe' ('/passive')
-                        }
-                        default {
 
+                        if (!$State['InstallEdge']) {
+                            Import-Module WebAdministration
+                            if (Get-PSDrive -Name 'IIS' -ErrorAction SilentlyContinue) {
+                                Write-MyOutput "Starting background job to watch for and disable MSExchangeAutodiscoverAppPool"
+                                Start-DisableMSExchangeAutodiscoverAppPoolJob
+                            }
+                            else {
+                                Write-MyWarning "IIS PSDrive not available, skipping background job to disable MSExchangeAutodiscoverAppPool"
+                            }
+                        }
+
+                        Install-Exchange15_
+
+                        # Cleanup any background jobs
+                        Stop-BackgroundJobs
+
+                        if ( Get-Service MSExchangeTransport -ErrorAction SilentlyContinue) {
+                            Write-MyOutput "Configuring MSExchangeTransport startup to Manual"
+                            Set-Service MSExchangeTransport -StartupType Manual
+                        }
+                        if ( Get-Service MSExchangeFrontEndTransport -ErrorAction SilentlyContinue) {
+                            Write-MyOutput "Configuring MSExchangeFrontEndTransport startup to Manual"
+                            Set-Service MSExchangeFrontEndTransport -StartupType Manual
                         }
                     }
 
-                }
-            }
+                    5 {
+                        Write-MyOutput "Post-configuring"
 
-            6 {
-                if ( Get-Service MSExchangeTransport -ErrorAction SilentlyContinue) {
-                    Write-MyOutput "Configuring MSExchangeTransport startup to Automatic"
-                    Set-Service MSExchangeTransport -StartupType Automatic
-                }
-                if ( Get-Service MSExchangeFrontEndTransport -ErrorAction SilentlyContinue) {
-                    Write-MyOutput "Configuring MSExchangeFrontEndTransport startup to Automatic"
-                    Set-Service MSExchangeFrontEndTransport -StartupType Automatic
-                }
+                        $InstalledVersion = Get-InstalledExchangeVersion
+                        $SourceVersion = [version]$State['ExSetupVersion']
+                        if ($InstalledVersion.Major -ne $SourceVersion.Major -or
+                            $InstalledVersion.Minor -ne $SourceVersion.Minor -or
+                            $InstalledVersion.Build -ne $SourceVersion.Build) {
+                            throw "Installed Exchange version $InstalledVersion does not match the selected setup version $SourceVersion."
+                        }
 
-                if (!$State['InstallEdge']) {
-                    Import-Module WebAdministration
-                    if (Get-PSDrive -Name 'IIS' -ErrorAction SilentlyContinue) {
-                        Write-MyOutput "Enabling MSExchangeAutodiscoverAppPool"
-                        Enable-MSExchangeAutodiscoverAppPool
+                        Import-ExchangeModule
+                        Enable-WindowsDefenderExclusions
+                        Enable-HighPerformancePowerPlan
+                        Disable-NICPowerManagement
+                        Set-Pagefile
+                        Set-TCPSettings
+                        if ( $State["DisableSSL3"]) {
+                            Disable-SSL3
+                        }
+                        if ( $State["DisableRC4"]) {
+                            Disable-RC4
+                        }
+
+                        $TlsOptions = @{}
+                        foreach ($Option in @('EnableTLS12', 'EnableTLS13', 'DisableTLS10', 'DisableTLS11')) {
+                            if ($null -ne $State[$Option]) {
+                                $TlsOptions[$Option] = [bool]$State[$Option]
+                            }
+                        }
+                        Set-TLSSettings @TlsOptions
+
+                        if ( $State["DisableInsecureRenegotiation"]) {
+                            Disable-InsecureRenegotiation
+                        }
+                        if ( $State["DisableWeakCiphers"]) {
+                            Disable-WeakCiphers
+                        }
+                        if ( $State["DisableWeakHashAlgorithms"]) {
+                            Disable-WeakHashAlgorithms
+                        }
+                        if ( $State["DisableNonForwardSecretKeyExchange"]) {
+                            Disable-NonForwardSecretKeyExchange
+                        }
+                        if ( $State["DisableCredentialGuard"]) {
+                            Disable-CredentialGuard
+                        }
+
+                        if ($InstalledVersion -ge [version]$EXSESETUPEXE_CU1) {
+                            Remove-LegacyECC
+                            if ($State['Cleanup']) {
+                                Remove-ObsoletePrerequisites
+                            }
+                            if ($State['Upgrade']) {
+                                Write-OlderVCRuntimes
+                            }
+                            if ($State['EnableTLS13'] -and [version]$FullOSVersion -ge [version]$WS2022_PREFULL) {
+                                Enable-CU1SmtpTLS13
+                            }
+                        }
+
+                        if ( !$State["InstallEdge"]) {
+
+                            if ( $State["EnableECC"] -and $InstalledVersion -lt [version]$EXSESETUPEXE_CU1) {
+                                Enable-ECC
+                            }
+                            if ($InstalledVersion -ge [version]$EXSESETUPEXE_CU1 -and -not $State['NoEASBlock']) {
+                                Enable-EASVersionBlock
+                            }
+
+                            if ( $State["EnableCBC"]) {
+                                Enable-CBC
+                            }
+
+                            if ( $State["EnableAMSI"]) {
+                                Enable-AMSI
+                            }
+                        }
+
+                        if ( $State["InstallMailbox"] ) {
+                            # Insert your own Mailbox Server code here
+                        }
+                        if ( $State["InstallEdge"]) {
+                            # Insert your own Edge Server code here
+                        }
+                        # Insert your own generic customizations here
+
+                        if ( $State["IncludeFixes"]) {
+                            Write-MyOutput "Installing additional recommended hotfixes and security updates for Exchange"
+
+                            Install-LatestExchangeSecurityUpdate $InstalledVersion
+                        }
                     }
-                    else {
-                        Write-MyWarning "IIS PSDrive not available, skip (re-)enabling MSExchangeAutodiscoverAppPool"
-                    }
-                }
 
-                Write-MyVerbose 'Restoring Server Manager startup configuration'
-                if ( $State['DoNotOpenServerManagerAtLogon']) {
-                    New-ItemProperty -Path 'HKCU:\Software\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -Value $State['DoNotOpenServerManagerAtLogon'] -Force -ErrorAction SilentlyContinue | Out-Null
-                }
+                    6 {
+                        Confirm-ObsoletePrerequisiteRemoval
+                        if ($State['PendingSecurityUpdateVersion']) {
+                            $InstalledVersion = Get-InstalledExchangeVersion
+                            $ExpectedVersion = [version]$State['PendingSecurityUpdateVersion']
+                            if ($InstalledVersion.Build -ne $ExpectedVersion.Build -or $InstalledVersion -lt $ExpectedVersion) {
+                                throw "Security update verification failed: installed version $InstalledVersion, expected at least $ExpectedVersion."
+                            }
+                            Write-MyOutput "Security update verified: Exchange version $InstalledVersion."
+                            $null = $State.Remove('PendingSecurityUpdateVersion')
+                        }
+                        if ( Get-Service MSExchangeTransport -ErrorAction SilentlyContinue) {
+                            Write-MyOutput "Configuring MSExchangeTransport startup to Automatic"
+                            Set-Service MSExchangeTransport -StartupType Automatic
+                        }
+                        if ( Get-Service MSExchangeFrontEndTransport -ErrorAction SilentlyContinue) {
+                            Write-MyOutput "Configuring MSExchangeFrontEndTransport startup to Automatic"
+                            Set-Service MSExchangeFrontEndTransport -StartupType Automatic
+                        }
 
-                if ( !($State['InstallEdge'])) {
-                    Write-MyVerbose 'Performing Health Monitor checks..'
-                    # Warmup IIS
-                    $web = New-Object Net.WebClient
-                    # To ignore self-signed cert warnings
-                    try {
-                        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
-                        'OWA', 'ECP', 'EWS', 'Autodiscover', 'Microsoft-Server-ActiveSync', 'OAB', 'mapi', 'rpc' | ForEach-Object {
-                            $url = 'https://localhost/{0}/healthcheck.htm' -f $_
+                        if (!$State['InstallEdge']) {
+                            Import-Module WebAdministration
+                            if (Get-PSDrive -Name 'IIS' -ErrorAction SilentlyContinue) {
+                                Write-MyOutput "Enabling MSExchangeAutodiscoverAppPool"
+                                Enable-MSExchangeAutodiscoverAppPool
+                            }
+                            else {
+                                Write-MyWarning "IIS PSDrive not available, skip (re-)enabling MSExchangeAutodiscoverAppPool"
+                            }
+                        }
+
+                        Write-MyVerbose 'Restoring Server Manager startup configuration'
+                        if ( $State['DoNotOpenServerManagerAtLogon']) {
+                            New-ItemProperty -Path 'HKCU:\Software\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -Value $State['DoNotOpenServerManagerAtLogon'] -Force -ErrorAction SilentlyContinue | Out-Null
+                        }
+
+                        if ( !($State['InstallEdge'])) {
+                            Write-MyVerbose 'Performing Health Monitor checks..'
+                            # Warmup IIS
+                            $web = New-Object Net.WebClient
+                            # To ignore self-signed cert warnings
                             try {
-                                $output = $web.DownloadString($url)
-                                Write-MyOutput ('Healthcheck {0}: {1}' -f $url, ($output -split '<')[0])
+                                [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+                                'OWA', 'ECP', 'EWS', 'Autodiscover', 'Microsoft-Server-ActiveSync', 'OAB', 'mapi', 'rpc' | ForEach-Object {
+                                    $url = 'https://localhost/{0}/healthcheck.htm' -f $_
+                                    try {
+                                        $output = $web.DownloadString($url)
+                                        Write-MyOutput ('Healthcheck {0}: {1}' -f $url, ($output -split '<')[0])
+                                    }
+                                    catch {
+                                        Write-MyWarning ('Healthcheck {0}: {1}' -f $url, 'ERR')
+                                    }
+                                }
                             }
-                            catch {
-                                Write-MyWarning ('Healthcheck {0}: {1}' -f $url, 'ERR')
+                            finally {
+                                [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $null
                             }
                         }
+                        else {
+                            Write-MyVerbose 'InstallEdge Mode, skipping IIS health monitor checks'
+                        }
+
+                        Enable-UAC
+                        Enable-IEESC
+                        Write-MyOutput "Setup finished - We're good to go."
                     }
-                    finally {
-                        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $null
+
+                    default {
+                        Write-MyError "Unknown phase ($($State["InstallPhase"]))"
+                        exit $ERR_UNEXPTECTEDPHASE
                     }
+                }
+            }
+            $State["LastSuccessfulPhase"] = $State["InstallPhase"]
+            Enable-OpenFileSecurityWarning
+            $PolicyChanged = $false
+            $State['PolicyChangePending'] = $false
+            Save-State $State
+            if ( $State['SourceImage']) {
+                Dismount-DiskImage -ImagePath $State['SourceImage']
+            }
+
+            if ( $State["AutoPilot"]) {
+                if ( $State["InstallPhase"] -lt $MAX_PHASE) {
+                    Write-MyVerbose "Preparing system for next phase"
+                    Disable-UAC
+                    Disable-IEESC
+                    $State['AutoLogonPending'] = $true
+                    Save-State $State
+                    $AutoLogonTouched = $true
+                    Enable-AutoLogon
+                    Enable-RunOnce
                 }
                 else {
-                    Write-MyVerbose 'InstallEdge Mode, skipping IIS health monitor checks'
+                    Cleanup
                 }
-
-                Enable-UAC
-                Enable-IEESC
-                Write-MyOutput "Setup finished - We're good to go."
+                Write-MyOutput "Rebooting in $COUNTDOWN_TIMER seconds .."
+                Start-Sleep -Seconds $COUNTDOWN_TIMER
+                Restart-Computer -Force -ErrorAction Stop
+                $RestartPrepared = $true
             }
 
-            default {
-                Write-MyError "Unknown phase ($($State["InstallPhase"]))"
-                exit $ERR_UNEXPTECTEDPHASE
+            exit $ERR_OK
+        }
+        finally {
+            try {
+                if ($PolicyChanged) {
+                    Enable-OpenFileSecurityWarning
+                    $State['PolicyChangePending'] = $false
+                    Save-State $State
+                }
+            }
+            finally {
+                if ($AutoLogonTouched -and -not $RestartPrepared) {
+                    Disable-AutoLogon
+                    $State['AutoLogonPending'] = $false
+                    Save-State $State
+                }
             }
         }
     }
-    $State["LastSuccessfulPhase"] = $State["InstallPhase"]
-    Enable-OpenFileSecurityWarning
-    Save-State $State
-    if ( $State['SourceImage']) {
-        Dismount-DiskImage -ImagePath $State['SourceImage']
-    }
-
-    if ( $State["AutoPilot"]) {
-        if ( $State["InstallPhase"] -lt $MAX_PHASE) {
-            Write-MyVerbose "Preparing system for next phase"
-            Disable-UAC
-            Disable-IEESC
-            Enable-AutoLogon
-            Enable-RunOnce
-        }
-        else {
-            Cleanup
-        }
-        Write-MyOutput "Rebooting in $COUNTDOWN_TIMER seconds .."
-        Start-Sleep -Seconds $COUNTDOWN_TIMER
-        Restart-Computer -Force
-    }
-
-    exit $ERR_OK
 
 } #Process
